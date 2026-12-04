@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import XLSX_STYLE from 'xlsx-js-style';
 import { dbStoreGet } from '../utils/dbApi';
 import { findBestMatch, buildCandidates } from '../utils/fuzzyMatch';
+import { loadDailySales, makeRecentWindows, avgWeeklySales } from '../utils/weeklySales';
 
 const SHEET_ID = '1NXhW_gG0b-gXuVqrhbY9ErWi8uO_7pXIy-NTo4FbE1I';
 const CSV_BARCODE = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('쿠팡바코드')}`;
@@ -15,6 +16,9 @@ const COLOR_GREEN = 'FFC6EFCE';      // 경기광주, 안성
 const COLOR_GRAY = 'FFF2F2F2';       // 박스히어로
 
 const TARGET_WEEKS = 6;
+const SALES_LOAD_DAYS = 42;   // 실판매 로딩 기간(6주) — 최근 4주 버킷 + 캐리 여유
+const SALES_AVG_WEEKS = 4;    // 주간판매 = 최근 4주 정규화 평균
+const CORRECTIONS_STORE = 'order_recommend_corrections'; // 대량구매 보정(발주추천과 공유, 읽기 전용)
 
 function parseCsvRow(line) {
   const result = [];
@@ -79,11 +83,15 @@ export default function Incoming() {
     setStatus('스프레드시트 데이터 가져오는 중...');
 
     try {
-      // 1) Fetch 쿠팡바코드 (바코드→입고센터 매핑) + 재고계산기 (바코드→총재고/예상판매주/avg판매)
-      const [barcodeRes, calcRes, specialRes, impData] = await Promise.all([
+      // 1) Fetch 쿠팡바코드 (바코드→입고센터 매핑) + 재고계산기 (바코드→총재고/옵션id)
+      //    + 실판매(품절일 제외 정규화 주간판매용) + 대량구매 보정(발주추천과 공유)
+      const [barcodeRes, calcRes, specialRes, impData, salesData, corrections] = await Promise.all([
         fetch(CSV_BARCODE), fetch(TSV_CALC), fetch(CSV_SPECIAL),
-        dbStoreGet('improvement_items').catch(() => null)
+        dbStoreGet('improvement_items').catch(() => null),
+        loadDailySales(SALES_LOAD_DAYS).catch(() => null),
+        dbStoreGet(CORRECTIONS_STORE).catch(() => null),
       ]);
+      const salesBuckets = salesData ? makeRecentWindows(salesData.availKeys, 7) : [];
 
       // 쿠팡바코드: barcode(col6) → center(col12), status(col9)
       const centerMap = {};
@@ -139,8 +147,10 @@ export default function Incoming() {
       }
       setVocNames(newVocNames);
 
-      // 재고계산기: barcode(col2) → { stock, incoming, ipgo, weeksCI }
-      // col6=쿠팡재고, col7=그로스입고예정, col8=입고, col21=쿠팡재고+입고예정 예상판매주
+      // 재고계산기: barcode(col2) → { stock, incoming, ipgo, weeklySales }
+      // col1=옵션id, col6=쿠팡재고, col7=그로스입고예정, col8=입고
+      // 주간판매량: 시트 예상판매주(col21) 역산 대신, 업로드된 실판매(soldout_analysis)에서
+      //   품절일 제외 정규화 최근 4주 평균으로 직접 산출(발주추천과 동일 기준).
       const stockMap = {};
       const newNameToSkuMap = {};
       if (calcRes.ok) {
@@ -150,6 +160,7 @@ export default function Incoming() {
           const cols = lines[i].split('\t');
           const barcode = (cols[2] || '').trim();
           if (!barcode) continue;
+          const optionId = (cols[1] || '').trim();
           const productName = (cols[3] || '').trim();
           const optionName = (cols[4] || '').trim();
           if (productName) {
@@ -158,16 +169,16 @@ export default function Incoming() {
           const coupangStock = safeNum(cols[6]);      // 쿠팡재고
           const incoming = safeNum(cols[7]);           // 그로스 입고예정
           const ipgo = safeNum(cols[8]);               // 입고
-          const weeksCI = safeNum(cols[21]);           // 쿠팡재고+입고예정 예상판매주
-          // 스프레드시트의 예상판매주는 재고+입고예정+입고를 모두 포함하여 계산됨
           const stockAll = coupangStock + incoming + ipgo;
-          const weeklySales = weeksCI > 0 ? stockAll / weeksCI : 0;
+          // 실판매 기반 주간판매량(품절일 제외 정규화 4주 평균). 데이터 없으면 0 → 전량 박스히어로.
+          const weeklySales = salesData
+            ? avgWeeklySales(optionId, salesData, salesBuckets, { weeks: SALES_AVG_WEEKS, corrections })
+            : 0;
           stockMap[barcode] = {
             coupangStock,
             incoming,
             ipgo,
             stockAll,
-            weeksCI,
             weeklySales,
           };
         }
@@ -202,7 +213,7 @@ export default function Incoming() {
         const skuDecisionMap = {};
         for (const [sku, totalQty] of Object.entries(skuQtyMap)) {
           const center = centerMap[sku] || '';
-          const stock = stockMap[sku] || { coupangStock: 0, incoming: 0, ipgo: 0, stockAll: 0, weeksCI: 0, weeklySales: 0 };
+          const stock = stockMap[sku] || { coupangStock: 0, incoming: 0, ipgo: 0, stockAll: 0, weeklySales: 0 };
           const weeklySales = stock.weeklySales;
 
           if (excludeSet.has(sku) || weeklySales <= 0) {

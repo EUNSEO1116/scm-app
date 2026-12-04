@@ -1,0 +1,107 @@
+// 실판매 기반 '정규화 주간판매' 공용 유틸.
+// 품절일(쿠팡재고 0)인 날은 '못 판 날'로 보고 수요 계산에서 제외한다.
+// 원본 로직은 발주추천(OrderRecommend.jsx)의 정규화 주간판매 계산에서 추출했으며,
+// 발주추천·입고신청 등이 같은 판매 기준을 공유하도록 한 곳에 모은다.
+import { dbStoreGet } from './dbApi';
+
+const STORE_PREFIX = 'soldout_analysis_';   // 일별 실판매 스냅샷 store (items[].salesQty / coupangStock)
+const MIN_WEEK_INSTOCK_DAYS = 3;            // 한 주 재고일이 이보다 적으면 정규화 안 함(반짝판매 뻥튀기 방지)
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+// 로컬 기준 YYYYMMDD (발주추천 dateToKey와 동일 — store 키 형식 통일)
+export function dateToKey(d) {
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+}
+
+// 최근 days일의 일별 실판매/재고를 로드.
+//   반환: { itemsByKey(날짜키→Map<optionId,salesQty>), stockByKey(날짜키→Map<optionId,coupangStock>), availKeys[], appeared:Set<optionId> }
+export async function loadDailySales(days) {
+  const dayList = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - i);
+    dayList.push(d);
+  }
+  const stores = await Promise.all(
+    dayList.map((d) => dbStoreGet(`${STORE_PREFIX}${dateToKey(d)}`).catch(() => null))
+  );
+  const itemsByKey = {};
+  const stockByKey = {};
+  const availKeys = [];
+  const appeared = new Set();
+  dayList.forEach((d, i) => {
+    const st = stores[i];
+    if (!st?.items) return;
+    const key = dateToKey(d);
+    const m = new Map();
+    const sm = new Map();
+    for (const it of st.items) {
+      m.set(it.optionId, it.salesQty || 0);
+      sm.set(it.optionId, Number(it.coupangStock) || 0);
+      appeared.add(it.optionId);
+    }
+    itemsByKey[key] = m;
+    stockByKey[key] = sm;
+    availKeys.push(key);
+  });
+  return { itemsByKey, stockByKey, availKeys, appeared };
+}
+
+// 최근 데이터일을 앵커로 bucketDays 단위 롤링 윈도우. 반환: [[날짜키...], ...] 오래된→최근.
+// (발주추천 makeRecentWindows와 동일)
+export function makeRecentWindows(availKeys, bucketDays = 7) {
+  if (availKeys.length === 0) return [];
+  const last = availKeys[availKeys.length - 1];
+  const anchor = new Date(+last.slice(0, 4), +last.slice(4, 6) - 1, +last.slice(6, 8));
+  const map = new Map();
+  for (const k of availKeys) {
+    const d = new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6, 8));
+    const daysAgo = Math.floor((anchor - d) / 86400000);
+    const wi = Math.floor(daysAgo / bucketDays);
+    if (!map.has(wi)) map.set(wi, []);
+    map.get(wi).push(k);
+  }
+  return [...map.entries()].sort((a, b) => b[0] - a[0]).map(([, keys]) => keys);
+}
+
+// optionId의 '정규화 주간판매' 시계열(오래된→최근). 품절일(재고0) 제외.
+//   주간판매[주] = (재고 있던 날 일판매 합 / 재고일 수) × 7
+//   재고일 3일 미만 주는 null → 직전/직후 유효주로 캐리. corrections: {`${날짜키}_${optionId}`: {corrected}} (옵션)
+export function normalizedWeeklySeries(optionId, data, buckets, corrections = null) {
+  const { itemsByKey, stockByKey, appeared } = data;
+  if (!optionId || !appeared.has(optionId)) return [];
+  const inStock = (k) => itemsByKey[k].has(optionId) && (stockByKey[k]?.get(optionId) || 0) > 0;
+  const rawQty = (k) => itemsByKey[k].get(optionId) || 0;
+  const corrQty = (k, raw) => {
+    if (!corrections) return raw;
+    const c = corrections[`${k}_${optionId}`];
+    return c && typeof c.corrected === 'number' ? c.corrected : raw;
+  };
+  const dayQty = (k) => Math.max(0, corrQty(k, rawQty(k))); // 음수(반품)는 0
+
+  const weeklyNorm = buckets.map((ks) => {
+    const days = ks.filter(inStock);
+    if (days.length < MIN_WEEK_INSTOCK_DAYS) return null;
+    return (days.reduce((s, k) => s + dayQty(k), 0) / days.length) * 7;
+  });
+  // null 주는 직전(없으면 직후) 유효주 값으로 캐리 — 0으로 넣지 않는다.
+  for (let i = 0, last = null; i < weeklyNorm.length; i++) {
+    if (weeklyNorm[i] == null) weeklyNorm[i] = last;
+    else last = weeklyNorm[i];
+  }
+  for (let i = weeklyNorm.length - 1, next = null; i >= 0; i--) {
+    if (weeklyNorm[i] == null) weeklyNorm[i] = next;
+    else next = weeklyNorm[i];
+  }
+  return weeklyNorm.filter((v) => v != null);
+}
+
+// optionId의 '최근 N주 정규화 주간판매 평균'. 데이터 없으면 0.
+export function avgWeeklySales(optionId, data, buckets, { weeks = 4, corrections = null } = {}) {
+  const series = normalizedWeeklySeries(optionId, data, buckets, corrections);
+  if (!series.length) return 0;
+  const recent = series.slice(-weeks);
+  return recent.reduce((a, b) => a + b, 0) / recent.length;
+}
