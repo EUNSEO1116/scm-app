@@ -98,6 +98,27 @@ export function normalizedWeeklySeries(optionId, data, buckets, corrections = nu
   return weeklyNorm.filter((v) => v != null);
 }
 
+// optionId의 '재고 있던 날' 일판매 시계열(최신→오래된). 품절일(재고0)·미등장일 제외.
+//   추세 기반 수요추정(예: 최근N일 vs 앞M일)이 품절일에 희석되지 않도록 쓰는 저수준 헬퍼.
+export function inStockDailySeries(optionId, data, corrections = null) {
+  const { itemsByKey, stockByKey, availKeys, appeared } = data;
+  if (!optionId || !appeared.has(optionId)) return [];
+  const corrQty = (k, raw) => {
+    if (!corrections) return raw;
+    const c = corrections[`${k}_${optionId}`];
+    return c && typeof c.corrected === 'number' ? c.corrected : raw;
+  };
+  const out = [];
+  // availKeys는 오래된→최근. 최신→오래된 순으로 수집.
+  for (let i = availKeys.length - 1; i >= 0; i--) {
+    const k = availKeys[i];
+    if (!itemsByKey[k].has(optionId)) continue;          // 그날 스냅샷에 미등장
+    if ((stockByKey[k]?.get(optionId) || 0) <= 0) continue; // 품절일(재고0) 제외
+    out.push(Math.max(0, corrQty(k, itemsByKey[k].get(optionId) || 0)));
+  }
+  return out; // [최신 재고일 … 오래된]
+}
+
 // optionId의 '최근 N주 정규화 주간판매 평균'. 데이터 없으면 0.
 export function avgWeeklySales(optionId, data, buckets, { weeks = 4, corrections = null } = {}) {
   const series = normalizedWeeklySeries(optionId, data, buckets, corrections);

@@ -4,8 +4,11 @@ import XLSX_STYLE from 'xlsx-js-style';
 import { dbStoreGet } from '../utils/dbApi';
 import { fetchImprovementSheet } from '../utils/improvementSync';
 import { findBestMatch, buildCandidates } from '../utils/fuzzyMatch';
+import { loadDailySales, inStockDailySeries } from '../utils/weeklySales';
 
 const SHEET_ID = '1NXhW_gG0b-gXuVqrhbY9ErWi8uO_7pXIy-NTo4FbE1I';
+const SALES_LOAD_DAYS = 28;   // 실판매 로딩 기간(4주) — '최근 7 재고일' 확보용
+const CORRECTIONS_STORE = 'order_recommend_corrections'; // 대량구매 보정(발주추천과 공유, 읽기 전용)
 const TSV_CALC = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?format=tsv&gid=1349677364`;
 const CSV_BARCODE = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('쿠팡바코드')}`;
 const CSV_SPECIAL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('특별 관리 상품')}`;
@@ -46,52 +49,20 @@ function safeNum(v) {
   return isNaN(n) ? 0 : n;
 }
 
-// UTC 기준 offset일 전의 'YYYYMMDD' 키 (업로드 저장 키와 동일 기준)
-function salesDateKey(offset) {
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() - offset);
-  return d.toISOString().slice(0, 10).replace(/-/g, '');
-}
-
-// 최근 7 '달력일' 판매수량을 옵션ID 기준으로 수집.
-//   가장 최근 업로드일(anchor)을 [0]으로 두고 달력상 뒤로 7일 연속(주말 포함, 없는 날=0).
-//   반환: { dayMaps:[Map<optionId,salesQty>×7], seen:Set<optionId> } 또는 null.
-async function loadRecent7DaySales() {
-  let anchor = -1;
-  for (let i = 0; i < 21; i++) {
-    const data = await dbStoreGet(`soldout_analysis_${salesDateKey(i)}`).catch(() => null);
-    if (data && Array.isArray(data.items) && data.items.length) { anchor = i; break; }
-  }
-  if (anchor < 0) return null;
-  const dayMaps = []; // [0]=최신(anchor) … [6]=가장 오래된
-  const seen = new Set();
-  for (let d = 0; d < 7; d++) {
-    const data = await dbStoreGet(`soldout_analysis_${salesDateKey(anchor + d)}`).catch(() => null);
-    const m = new Map();
-    if (data && Array.isArray(data.items)) {
-      for (const it of data.items) {
-        const oid = String(it.optionId || '').trim();
-        if (!oid) continue;
-        m.set(oid, (m.get(oid) || 0) + (Number(it.salesQty) || 0));
-        seen.add(oid);
-      }
-    }
-    dayMaps.push(m);
-  }
-  return { dayMaps, seen };
-}
-
 // 추세 기반 3주치 입고추천 계산.
-//   일수요: 최근3일평균 vs 앞4일평균으로 우상향/우하향(±20%)이면 최근3일평균, 평탄이면 7일평균.
+//   일수요: '재고 있던 날'만 모은 최근 7 재고일에서, 최근3일평균 vs 앞4일평균으로
+//           우상향/우하향(±20%)이면 최근3일평균, 평탄이면 7일평균.
+//           품절일(재고0)은 제외 — 품절로 못 판 날이 수요를 깎지 않게(발주추천·입고신청과 통일).
 //   3주목표 = 일수요×7×3, 추천 = clamp(3주목표 − 대리창고현재, 0, 박스히어로).
-function computeRecommend(optionId, sales, agencyStock, bhStock) {
-  if (!sales || !optionId || !sales.seen.has(optionId)) return { hasSales: false, recommend: 0 };
-  const daily = sales.dayMaps.map(m => m.get(optionId) || 0); // [최신 … 오래된]
+function computeRecommend(optionId, salesData, corrections, agencyStock, bhStock) {
+  const daily = salesData ? inStockDailySeries(optionId, salesData, corrections) : []; // [최신 재고일 … 오래된]
+  if (!daily.length) return { hasSales: false, recommend: 0 };
   const recent3 = daily.slice(0, 3);
   const early4 = daily.slice(3, 7);
+  const first7 = daily.slice(0, 7);
   const recentAvg = recent3.reduce((a, b) => a + b, 0) / recent3.length;
   const early4Avg = early4.length ? early4.reduce((a, b) => a + b, 0) / early4.length : 0;
-  const avg7 = daily.reduce((a, b) => a + b, 0) / daily.length;
+  const avg7 = first7.reduce((a, b) => a + b, 0) / first7.length;
   let dailyDemand;
   if (early4Avg === 0) {
     dailyDemand = recentAvg > 0 ? recentAvg : avg7; // 최근 급등(신규) → 최근 기준
@@ -127,7 +98,7 @@ export default function IncheonIncoming() {
     setLoading(true);
     setStatus('스프레드시트 데이터 가져오는 중...');
     try {
-      const [calcRes, barcodeRes, specialRes, impData, salesData] = await Promise.all([
+      const [calcRes, barcodeRes, specialRes, impData, salesData, corrections] = await Promise.all([
         fetch(TSV_CALC), fetch(CSV_BARCODE), fetch(CSV_SPECIAL),
         // 상품개선 시트를 직접 읽어 항상 최신 VOC 반영(읽기 전용, DB 미기록).
         //   네트워크·HTTP 오류뿐 아니라 시트가 200으로 빈/깨진 응답을 줄 때(함수 오류 등)도
@@ -139,7 +110,8 @@ export default function IncheonIncoming() {
           } catch { /* 네트워크/HTTP 오류 → 아래 DB 폴백 */ }
           return await dbStoreGet('improvement_items').catch(() => null);
         })(),
-        loadRecent7DaySales().catch(() => null),
+        loadDailySales(SALES_LOAD_DAYS).catch(() => null),
+        dbStoreGet(CORRECTIONS_STORE).catch(() => null),
       ]);
 
       // 쿠팡바코드 시트: barcode(col5) → center(col11), status(col9)
@@ -227,7 +199,7 @@ export default function IncheonIncoming() {
           // 대리판매 창고 = G+H+I열(cols 6,7,8), 내 창고 = 박스히어로 J열(cols 9)
           const agencyStock = safeNum(cols[6]) + safeNum(cols[7]) + safeNum(cols[8]);
           const bhStock = safeNum(cols[9]);
-          const rec = computeRecommend(optionId, salesData, agencyStock, bhStock);
+          const rec = computeRecommend(optionId, salesData, corrections, agencyStock, bhStock);
 
           items.push({
             optionId,
