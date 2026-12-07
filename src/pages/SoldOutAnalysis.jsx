@@ -324,7 +324,7 @@ export default function SoldOutAnalysis() {
         const cached = await dbStoreGet(`soldout_analysis_cached_${k}`);
         if (!cached) continue;
         const snap = { ...(cached.trackerSnapshot || {}) };
-        for (const id of selected) snap[id] = { ...(snap[id] || {}), reason };
+        for (const id of selected) snap[id] = { ...(snap[id] || {}), reason, reasonSource: 'manual' };
         cached.trackerSnapshot = snap;
         await dbStoreSet(`soldout_analysis_cached_${k}`, cached);
       }
@@ -337,14 +337,14 @@ export default function SoldOutAnalysis() {
     }
     const updated = { ...tracker };
     for (const id of selected) {
-      if (updated[id]) updated[id].reason = batchReason.trim();
+      if (updated[id]) { updated[id].reason = batchReason.trim(); updated[id].reasonSource = 'manual'; }
     }
     setTracker(updated);
     await dbStoreSet(SOLDOUT_TRACKER_KEY, updated);
     // 보고 있는 날짜(오늘·주말·과거 무관)의 캐시 trackerSnapshot 갱신
     if (cachedResult && viewingDate) {
       const snap = { ...(cachedResult.trackerSnapshot || {}) };
-      for (const id of selected) snap[id] = { ...(snap[id] || {}), reason: batchReason.trim() };
+      for (const id of selected) snap[id] = { ...(snap[id] || {}), reason: batchReason.trim(), reasonSource: 'manual' };
       const updatedCache = { ...cachedResult, trackerSnapshot: snap };
       setCachedResult(updatedCache);
       await dbStoreSet(`soldout_analysis_cached_${viewingDate}`, updatedCache);
@@ -363,7 +363,7 @@ export default function SoldOutAnalysis() {
         const cached = await dbStoreGet(`soldout_analysis_cached_${k}`);
         if (!cached) continue;
         const snap = { ...(cached.trackerSnapshot || {}) };
-        snap[optionId] = { ...(snap[optionId] || {}), reason };
+        snap[optionId] = { ...(snap[optionId] || {}), reason, reasonSource: 'manual' };
         cached.trackerSnapshot = snap;
         await dbStoreSet(`soldout_analysis_cached_${k}`, cached);
       }
@@ -374,13 +374,14 @@ export default function SoldOutAnalysis() {
     const updated = { ...tracker };
     if (updated[optionId]) {
       updated[optionId].reason = reason;
+      updated[optionId].reasonSource = 'manual';
       setTracker(updated);
       await dbStoreSet(SOLDOUT_TRACKER_KEY, updated);
     }
     // 보고 있는 날짜(오늘·주말·과거 무관)의 캐시 trackerSnapshot 갱신 → 화면 반영 + 영속
     if (cachedResult && viewingDate) {
       const snap = { ...(cachedResult.trackerSnapshot || {}) };
-      snap[optionId] = { ...(snap[optionId] || {}), reason };
+      snap[optionId] = { ...(snap[optionId] || {}), reason, reasonSource: 'manual' };
       const updatedCache = { ...cachedResult, trackerSnapshot: snap };
       setCachedResult(updatedCache);
       await dbStoreSet(`soldout_analysis_cached_${viewingDate}`, updatedCache);
@@ -426,27 +427,34 @@ export default function SoldOutAnalysis() {
             for (const it of delayItems) {
               const bc = (it.barcode || '').trim();
               if (!bc || !it.soldoutDate) continue;
+              // 사유: 타임라인 최신 항목 우선, 없으면 사유상태·자세한사유 조합
+              const tl = Array.isArray(it.timeline) ? it.timeline : [];
+              const latestTl = tl.length > 0 ? (tl[tl.length - 1]?.text || '').trim() : '';
               const combo = [it.reasonStatus, it.reasonDetail].filter(Boolean).join(' · ').trim();
-              if (!combo) continue;
+              const reason = latestTl || combo;
+              if (!reason) continue;
               const prev = autoMap.get(bc);
-              if (!prev || it.soldoutDate > prev.date) autoMap.set(bc, { reason: combo, date: it.soldoutDate });
+              if (!prev || it.soldoutDate > prev.date) autoMap.set(bc, { reason, date: it.soldoutDate });
             }
             const filled = [];
             for (const it of fixedCached.items) {
               if (it.riskLevel !== '품절') continue;
               const oid = it.optionId;
-              if (updatedTrk[oid]?.reason) continue; // 수동/기존 사유 우선, 비어있을 때만
+              const existing = updatedTrk[oid];
+              // 수동 입력 사유는 보호(reasonSource 미표기). 지연관리 자동 사유만 매번 최신으로 갱신.
+              if (existing?.reason && existing.reasonSource !== 'delay') continue;
               const bc = (it.barcode || '').trim();
               const auto = bc && autoMap.get(bc);
               if (!auto) continue;
-              const base = updatedTrk[oid] || fixedCached.trackerSnapshot?.[oid] || { startDate: today, days: 1, reason: '' };
-              updatedTrk[oid] = { ...base, reason: auto.reason };
+              if (existing?.reason === auto.reason && existing?.reasonSource === 'delay') continue; // 변동 없음
+              const base = existing || fixedCached.trackerSnapshot?.[oid] || { startDate: today, days: 1, reason: '' };
+              updatedTrk[oid] = { ...base, reason: auto.reason, reasonSource: 'delay' };
               filled.push(oid);
             }
             if (filled.length > 0) {
               const newSnap = { ...(fixedCached.trackerSnapshot || {}) };
               for (const oid of filled) {
-                newSnap[oid] = { ...(newSnap[oid] || { startDate: updatedTrk[oid].startDate, days: updatedTrk[oid].days }), reason: updatedTrk[oid].reason };
+                newSnap[oid] = { ...(newSnap[oid] || { startDate: updatedTrk[oid].startDate, days: updatedTrk[oid].days }), reason: updatedTrk[oid].reason, reasonSource: 'delay' };
               }
               finalCached = { ...fixedCached, trackerSnapshot: newSnap };
               dbStoreSet(SOLDOUT_TRACKER_KEY, updatedTrk).catch(() => {});

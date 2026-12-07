@@ -134,6 +134,17 @@ const kstTomorrow = () => {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
+// YYYY-MM-DD → "M월 D일"
+const fmtMD = (s) => {
+  const m = String(s || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  return m ? `${Number(m[2])}월 ${Number(m[3])}일` : (s || '');
+};
+// 타임라인용 타임스탬프 (YYYY-MM-DD HH:MM)
+const tlStamp = () => {
+  const d = kstNow();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
 // 발주번호 정규화 (공백 제거 + 대문자)
 const normOrder = (s) => (s || '').replace(/\s+/g, '').toUpperCase();
 
@@ -857,6 +868,7 @@ export default function SoldOutAnalysisDelayCause() {
       return;
     }
     const today = kstToday();
+    const stamp = tlStamp();
     const activeSet = new Set(items.filter(i => !i.closed).map(i => normOrderNo(i.orderNo)));
     const matched = uniq.filter(o => activeSet.has(o));
     const unmatched = uniq.filter(o => !activeSet.has(o));
@@ -865,7 +877,12 @@ export default function SoldOutAnalysisDelayCause() {
     const next = items.map(i => {
       if (!i.closed && matchedSet.has(normOrderNo(i.orderNo))) {
         updated++;
-        return { ...i, progressStatus: '독촉완료', confirmDate: today };
+        // 재독촉(이미 독촉완료였고 이전 독촉일이 있음)이면 이력 문구, 아니면 첫 독촉 문구
+        const reUrge = i.progressStatus === '독촉완료' && i.confirmDate;
+        const text = reUrge
+          ? `${fmtMD(i.confirmDate)} 독촉요청했으나 발송 안 됨 → ${fmtMD(today)} 독촉요청 재요청`
+          : `${fmtMD(today)} 독촉요청`;
+        return { ...i, progressStatus: '독촉완료', confirmDate: today, timeline: [...(i.timeline || []), { date: stamp, text }] };
       }
       return i;
     });
@@ -882,6 +899,7 @@ export default function SoldOutAnalysisDelayCause() {
       return;
     }
     const nextDay = kstTomorrow();
+    const stamp = tlStamp();
     const activeSet = new Set(items.filter(i => !i.closed).map(i => normOrderNo(i.orderNo)));
     const matched = uniq.filter(o => activeSet.has(o));
     const unmatched = uniq.filter(o => !activeSet.has(o));
@@ -890,7 +908,12 @@ export default function SoldOutAnalysisDelayCause() {
     const next = items.map(i => {
       if (!i.closed && matchedSet.has(normOrderNo(i.orderNo))) {
         updated++;
-        return { ...i, releaseReqDate: nextDay };
+        // 재출고요청(이미 CN출고요청일이 있음)이면 이력 문구, 아니면 첫 출고요청 문구
+        const reReq = !!i.releaseReqDate;
+        const text = reReq
+          ? `${fmtMD(i.releaseReqDate)} 출고요청했으나 CN작업지연으로 출고 안 됨 → ${fmtMD(nextDay)} 출고요청 재요청`
+          : `${fmtMD(nextDay)} 출고요청`;
+        return { ...i, releaseReqDate: nextDay, timeline: [...(i.timeline || []), { date: stamp, text }] };
       }
       return i;
     });
