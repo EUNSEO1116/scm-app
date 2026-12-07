@@ -1,110 +1,498 @@
-import { useState, useEffect } from 'react';
-import { getJasaOnboarding, saveJasaOnboarding, isJasaActive, kstToday } from '../utils/jasaSales';
+import { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
+import * as XLSX from 'xlsx';
+import {
+  getJasaOnboarding, saveJasaOnboarding, isJasaActive, kstToday, getJasaPhase,
+  getJasaProducts, saveJasaProducts,
+  getJasaOrders, saveJasaOrders, computeRemaining, JASA_SHIPPING_FEE,
+  getAllJasaImages, saveJasaImage, deleteJasaImage, clearJasaImages,
+} from '../utils/jasaSales';
+
+const won = (n) => Number(n || 0).toLocaleString('ko-KR');
+
+// 브라우저에서 이미지 축소·압축 → 작은 JPEG dataURL (용량 최소화)
+function compressImage(blob, maxSize = 240, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(blob);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let { width, height } = img;
+      if (width >= height) {
+        if (width > maxSize) { height = Math.round(height * maxSize / width); width = maxSize; }
+      } else {
+        if (height > maxSize) { width = Math.round(width * maxSize / height); height = maxSize; }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+      canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('이미지를 읽을 수 없습니다.')); };
+    img.src = url;
+  });
+}
+
+// 클립보드/드롭 데이터에서 첫 이미지 파일 추출
+function pickImageFile(dt) {
+  if (!dt) return null;
+  const items = dt.items ? Array.from(dt.items) : [];
+  for (const it of items) {
+    if (it.kind === 'file' && it.type.startsWith('image/')) return it.getAsFile();
+  }
+  const files = dt.files ? Array.from(dt.files) : [];
+  for (const f of files) {
+    if (f.type.startsWith('image/')) return f;
+  }
+  return null;
+}
+
+// 상품 이미지 셀 — 붙여넣기(Ctrl+V)·드래그&드롭·클릭 업로드 지원
+function ImageCell({ productName, src, busy, onUpload, onClear }) {
+  const inputRef = useRef(null);
+  const [over, setOver] = useState(false);
+  return (
+    <div
+      tabIndex={0}
+      onPaste={(e) => { const f = pickImageFile(e.clipboardData); if (f) { e.preventDefault(); onUpload(f); } }}
+      onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); const f = pickImageFile(e.dataTransfer); if (f) onUpload(f); }}
+      onClick={() => !busy && inputRef.current?.click()}
+      title="클릭하면 파일 선택 · 포커스 후 Ctrl+V 붙여넣기 · 이미지 드래그&드롭"
+      style={{
+        width: 72, height: 72, margin: '0 auto', borderRadius: 10, cursor: 'pointer',
+        border: over ? '2px dashed #1a73e8' : (src ? '1px solid #e5e7eb' : '1.5px dashed #c7ccd1'),
+        background: over ? '#eef4fe' : (src ? '#fff' : '#f8f9fa'), position: 'relative', overflow: 'hidden',
+        display: 'flex', alignItems: 'center', justifyContent: 'center', outline: 'none',
+        transition: 'border-color 0.12s, background 0.12s',
+      }}
+    >
+      <input ref={inputRef} type="file" accept="image/*" style={{ display: 'none' }}
+        onChange={(e) => { const f = e.target.files[0]; if (f) onUpload(f); e.target.value = ''; }} />
+      {busy ? (
+        <span style={{ fontSize: 11, color: '#5f6368' }}>처리중</span>
+      ) : src ? (
+        <>
+          <img src={src} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          <button
+            onClick={(e) => { e.stopPropagation(); onClear(); }}
+            title="이미지 삭제"
+            style={{
+              position: 'absolute', top: 1, right: 1, width: 16, height: 16, lineHeight: '14px',
+              borderRadius: '50%', border: 'none', background: 'rgba(0,0,0,0.55)', color: '#fff',
+              fontSize: 11, cursor: 'pointer', padding: 0,
+            }}
+          >×</button>
+        </>
+      ) : (
+        <span style={{ fontSize: 18, color: '#9aa0a6' }}>＋</span>
+      )}
+    </div>
+  );
+}
+
+// 엑셀 헤더 → 내부 필드 매핑 (키워드 포함 검사)
+function mapHeader(h) {
+  const s = String(h || '').replace(/\s/g, '');
+  if (s.includes('이미지') || s.includes('사진') || s.toLowerCase().includes('image') || s.toLowerCase() === 'img') return 'image';
+  if (s.includes('링크')) return 'link';
+  if (s.includes('옵션')) return 'optionName';
+  if (s.includes('상품') || s.includes('품명')) return 'productName';
+  if (s.includes('재고')) return 'stock';
+  if (s.includes('원가')) return 'cost';
+  if (s.includes('판매') || s.includes('가격') || s === '단가') return 'price';
+  return null;
+}
 
 export default function JasaSalesOnboarding() {
+  const [tab, setTab] = useState('period'); // period | products | settle
   const [cfg, setCfg] = useState({ startDate: '', endDate: '', enabled: false });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
 
+  const [products, setProducts] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [uploading, setUploading] = useState(false);
+  const [images, setImages] = useState({}); // { [상품명]: dataURL }
+  const [imgBusy, setImgBusy] = useState(null); // 업로드 중인 상품명
+  const fileRef = useRef(null);
+
   useEffect(() => {
     let alive = true;
-    getJasaOnboarding().then(c => { if (alive) { setCfg(c); setLoading(false); } });
+    Promise.all([getJasaOnboarding(), getJasaProducts(), getJasaOrders(), getAllJasaImages()]).then(([c, p, o, imgs]) => {
+      if (!alive) return;
+      setCfg(c); setProducts(p); setOrders(o); setImages(imgs); setLoading(false);
+      // 판매기간 종료 후에는 이미지 자동 비움 (용량 확보)
+      if (getJasaPhase(c) === 'payment' && Object.keys(imgs).length) {
+        clearJasaImages().then(() => { if (alive) setImages({}); });
+      }
+    });
     return () => { alive = false; };
   }, []);
 
   const today = kstToday();
   const active = isJasaActive(cfg, today);
+  const withRemain = computeRemaining(products, orders);
+  // 상품명 기준으로 묶기 (이미지 셀 rowSpan 병합이 항상 깔끔하게 되도록)
+  const tableGroups = (() => {
+    const out = []; const idx = new Map();
+    for (const p of withRemain) {
+      const key = p.productName || '';
+      if (!idx.has(key)) { idx.set(key, out.length); out.push({ name: key, rows: [] }); }
+      out[idx.get(key)].rows.push(p);
+    }
+    return out;
+  })();
+
+  const notify = (type, text) => { setMessage({ type, text }); };
 
   const handleSave = async () => {
     setMessage(null);
-    if (!cfg.startDate || !cfg.endDate) {
-      setMessage({ type: 'error', text: '시작일과 종료일을 모두 입력하세요.' });
-      return;
-    }
-    if (cfg.startDate > cfg.endDate) {
-      setMessage({ type: 'error', text: '시작일이 종료일보다 늦을 수 없습니다.' });
-      return;
-    }
+    if (!cfg.startDate || !cfg.endDate) return notify('error', '시작일과 종료일을 모두 입력하세요.');
+    if (cfg.startDate > cfg.endDate) return notify('error', '시작일이 종료일보다 늦을 수 없습니다.');
     setSaving(true);
     const ok = await saveJasaOnboarding(cfg);
     setSaving(false);
-    setMessage(ok
-      ? { type: 'success', text: '저장되었습니다.' }
-      : { type: 'error', text: '저장에 실패했습니다. 다시 시도하세요.' });
+    notify(ok ? 'success' : 'error', ok ? '저장되었습니다.' : '저장에 실패했습니다.');
   };
+
+  const handleFile = async (file) => {
+    if (!file) return;
+    setMessage(null);
+    setUploading(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false });
+      if (rows.length < 2) throw new Error('데이터가 없습니다.');
+      // 같은 필드로 매핑되는 칸이 여러 개면(예: 설명문에 '옵션명' 포함) 첫 칸만 사용
+      const seen = new Set();
+      const header = rows[0].map(mapHeader).map(f => {
+        if (!f || seen.has(f)) return null;
+        seen.add(f);
+        return f;
+      });
+      const parsed = [];
+      for (let r = 1; r < rows.length; r++) {
+        const row = rows[r];
+        if (!row || row.every(c => c === '' || c == null)) continue;
+        const rec = { image: '', link: '', productName: '', optionName: '', stock: 0, cost: 0, price: 0 };
+        header.forEach((field, c) => {
+          if (!field) return;
+          const v = row[c];
+          if (field === 'stock' || field === 'cost' || field === 'price') {
+            const num = Number(String(v ?? '').replace(/[^0-9.-]/g, '')) || 0;
+            rec[field] = field === 'price' ? Math.ceil(num) : num; // 판매가는 소수점 올림
+          }
+          else rec[field] = String(v ?? '').trim();
+        });
+        if (!rec.productName) continue;
+        parsed.push(rec);
+      }
+      if (parsed.length === 0) throw new Error('유효한 상품 행이 없습니다. 헤더(상품명·옵션명·보유재고·원가·판매가·판매링크)를 확인하세요.');
+      const ok = await saveJasaProducts(parsed);
+      if (!ok) throw new Error('DB 저장 실패');
+      setProducts(parsed);
+      notify('success', `${parsed.length}개 상품을 업로드했습니다.`);
+    } catch (e) {
+      notify('error', e.message || '업로드 중 오류가 발생했습니다.');
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  const handleUploadImage = async (productName, blob) => {
+    if (!productName || !blob) return;
+    setImgBusy(productName);
+    setMessage(null);
+    try {
+      const dataUrl = await compressImage(blob);
+      const ok = await saveJasaImage(productName, dataUrl);
+      if (!ok) throw new Error('이미지 저장 실패');
+      setImages(prev => ({ ...prev, [productName]: dataUrl }));
+    } catch (e) {
+      notify('error', e.message || '이미지 업로드 중 오류가 발생했습니다.');
+    } finally {
+      setImgBusy(null);
+    }
+  };
+
+  const handleClearImage = async (productName) => {
+    await deleteJasaImage(productName);
+    setImages(prev => { const n = { ...prev }; delete n[productName]; return n; });
+  };
+
+  const handleClearProducts = async () => {
+    if (!window.confirm('업로드된 상품 목록을 모두 삭제할까요? (주문 기록은 유지됩니다)')) return;
+    const ok = await saveJasaProducts([]);
+    if (ok) { setProducts([]); notify('success', '상품 목록을 비웠습니다.'); }
+  };
+
+  // 기록 엑셀 다운로드 (지원자명·연락처·주소·상품명·옵션명·구매갯수·총금액·택배비·자사구매일)
+  const handleDownloadRecords = () => {
+    const aoa = [['자사구매일', '지원자명', '연락처', '주소', '상품명', '옵션명', '구매갯수', '상품소계', '택배비', '총합계', '입금여부', '입금일']];
+    for (const o of orders) {
+      const items = o.items || [];
+      items.forEach((it, idx) => {
+        aoa.push([
+          idx === 0 ? (o.orderDate || '') : '',
+          idx === 0 ? (o.name || '') : '',
+          idx === 0 ? (o.contact || '') : '',
+          idx === 0 ? (o.address || '') : '',
+          it.productName || '',
+          it.optionName || '',
+          Number(it.qty || 0),
+          idx === 0 ? Number(o.subtotal || 0) : '',
+          idx === 0 ? Number(o.shippingFee || 0) : '',
+          idx === 0 ? Number(o.total || 0) : '',
+          idx === 0 ? (o.paid ? '완료' : '미완료') : '',
+          idx === 0 ? (o.paidDate || '') : '',
+        ]);
+      });
+      if (items.length === 0) {
+        aoa.push([o.orderDate || '', o.name || '', o.contact || '', o.address || '', '', '', '', Number(o.subtotal || 0), Number(o.shippingFee || 0), Number(o.total || 0), o.paid ? '완료' : '미완료', o.paidDate || '']);
+      }
+    }
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '자사판매기록');
+    XLSX.writeFile(wb, `자사판매_기록_${today}.xlsx`);
+  };
+
+  // 송장신청 양식 — 주문 1건당 1행 (헤더는 택배사 템플릿과 동일)
+  const handleDownloadInvoice = () => {
+    const header = ['받는분성명', '받는분전화번호', '받는분주소(전체, 분할)', '고객주문번호', '품목명', '배송메세지1', '박스수량'];
+    const aoa = [header];
+    for (const o of orders) {
+      aoa.push([o.name || '', o.contact || '', o.address || '', '', '에이피데이', '', 1]);
+    }
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    XLSX.writeFile(wb, `자사판매_송장신청_${today}.xlsx`);
+  };
+
+  // 배송요청 양식 — 옵션 1줄당 1행 (지원자 정보는 첫 행에만, 상품명·옵션명 분리)
+  const handleDownloadShipping = () => {
+    const header = ['지원자명', '연락처', '주소', '상품명', '옵션명', '갯수'];
+    const aoa = [header];
+    for (const o of orders) {
+      const items = o.items || [];
+      if (items.length === 0) {
+        aoa.push([o.name || '', o.contact || '', o.address || '', '', '', '']);
+        continue;
+      }
+      items.forEach((it, idx) => {
+        aoa.push([
+          idx === 0 ? (o.name || '') : '',
+          idx === 0 ? (o.contact || '') : '',
+          idx === 0 ? (o.address || '') : '',
+          it.productName || '',
+          it.optionName || '',
+          Number(it.qty || 0),
+        ]);
+      });
+    }
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 10 }, { wch: 14 }, { wch: 40 }, { wch: 34 }, { wch: 14 }, { wch: 6 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    XLSX.writeFile(wb, `자사판매_배송요청_${today}.xlsx`);
+  };
+
+  const handleDeleteOrder = async (o) => {
+    if (!window.confirm(`'${o.name}' 님의 구매내역을 삭제할까요?\n삭제하면 해당 수량만큼 재고가 복구됩니다. (되돌릴 수 없음)`)) return;
+    const fresh = await getJasaOrders();
+    const next = fresh.filter(x => x.id !== o.id);
+    const ok = await saveJasaOrders(next);
+    if (ok) { setOrders(next); notify('success', '구매내역을 삭제했습니다.'); }
+    else notify('error', '삭제에 실패했습니다. 다시 시도하세요.');
+  };
+
+  const paidCount = orders.filter(o => o.paid).length;
+  const totalAmount = orders.reduce((s, o) => s + Number(o.total || 0), 0);
 
   if (loading) return <div style={{ padding: 40, textAlign: 'center', color: '#5f6368' }}>불러오는 중...</div>;
 
+  const TabBtn = ({ id, label }) => (
+    <button
+      onClick={() => { setTab(id); setMessage(null); }}
+      style={{
+        padding: '8px 18px', border: 'none', borderBottom: tab === id ? '2px solid #1a73e8' : '2px solid transparent',
+        background: 'none', fontSize: 14, fontWeight: tab === id ? 700 : 500,
+        color: tab === id ? '#1a73e8' : '#5f6368', cursor: 'pointer',
+      }}
+    >{label}</button>
+  );
+
   return (
     <div>
-      <div className="card" style={{ maxWidth: 560, margin: '0 auto' }}>
-        <div className="card-header">
-          <h2>자사판매 온보딩</h2>
-        </div>
-        <div style={{ padding: 20 }}>
-          <p style={{ textAlign: 'center', color: '#5f6368', fontSize: 14, marginTop: 0, marginBottom: 20 }}>
-            자사판매 운영 기간을 설정하면, 그 기간에만 상단 메뉴에 반짝이는 <b>자사판매</b> 버튼이 나타납니다.
-          </p>
-
-          <div style={{ display: 'flex', gap: 12, justifyContent: 'center', marginBottom: 20 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#3c4043' }}>
-              <span style={{ textAlign: 'center', fontWeight: 600 }}>시작일</span>
-              <input
-                type="date"
-                value={cfg.startDate}
-                onChange={(e) => setCfg({ ...cfg, startDate: e.target.value })}
-                style={{ padding: '8px 10px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, textAlign: 'center' }}
-              />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#3c4043' }}>
-              <span style={{ textAlign: 'center', fontWeight: 600 }}>종료일</span>
-              <input
-                type="date"
-                value={cfg.endDate}
-                onChange={(e) => setCfg({ ...cfg, endDate: e.target.value })}
-                style={{ padding: '8px 10px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, textAlign: 'center' }}
-              />
-            </label>
-          </div>
-
-          <label style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center', marginBottom: 20, cursor: 'pointer', fontSize: 14, color: '#3c4043' }}>
-            <input
-              type="checkbox"
-              checked={cfg.enabled}
-              onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
-              style={{ width: 16, height: 16 }}
-            />
-            <span>온보딩 활성화 (체크 시, 기간 내에만 버튼 노출)</span>
-          </label>
-
-          {cfg.startDate && cfg.endDate && (
-            <div style={{
-              padding: '10px 14px', borderRadius: 8, marginBottom: 16, textAlign: 'center', fontSize: 13,
-              background: active ? '#e6f4ea' : '#f1f3f4',
-              color: active ? '#1e8e3e' : '#5f6368',
-            }}>
-              오늘({today}) 기준 — {active ? '✓ 운영 기간 내 · 버튼 노출 중' : '운영 기간 아님 · 버튼 숨김'}
-            </div>
-          )}
-
-          {message && (
-            <div style={{
-              padding: '12px 16px', borderRadius: 8, marginBottom: 16, textAlign: 'center', fontSize: 14, fontWeight: 500,
-              background: message.type === 'success' ? '#e8f5e9' : '#ffeef0',
-              color: message.type === 'success' ? '#2e7d32' : '#d32f2f',
-            }}>
-              {message.type === 'success' ? '✓' : '✕'} {message.text}
-            </div>
-          )}
-
-          <div style={{ textAlign: 'center' }}>
-            <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-              {saving ? '저장 중...' : '저장'}
-            </button>
-          </div>
-        </div>
+      <div style={{ display: 'flex', justifyContent: 'center', gap: 4, borderBottom: '1px solid #e8eaed', marginBottom: 20 }}>
+        <TabBtn id="period" label="기간 설정" />
+        <TabBtn id="products" label="상품 관리" />
+        <TabBtn id="settle" label="정산" />
       </div>
+
+      {message && (
+        <div style={{
+          maxWidth: 720, margin: '0 auto 16px', padding: '12px 16px', borderRadius: 8, textAlign: 'center', fontSize: 14, fontWeight: 500,
+          background: message.type === 'success' ? '#e8f5e9' : '#ffeef0',
+          color: message.type === 'success' ? '#2e7d32' : '#d32f2f',
+        }}>
+          {message.type === 'success' ? '✓' : '✕'} {message.text}
+        </div>
+      )}
+
+      {/* ===== 기간 설정 ===== */}
+      {tab === 'period' && (
+        <div className="card" style={{ maxWidth: 560, margin: '0 auto' }}>
+          <div className="card-header"><h2>자사판매 기간 설정</h2></div>
+          <div style={{ padding: 20 }}>
+            <p style={{ textAlign: 'center', color: '#5f6368', fontSize: 14, marginTop: 0, marginBottom: 20 }}>
+              운영 기간을 설정하면, 그 기간에만 상단 메뉴에 반짝이는 <b>자사판매</b> 버튼이 나타납니다.
+            </p>
+            <div style={{ display: 'flex', gap: 12, justifyContent: 'center', marginBottom: 20 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#3c4043' }}>
+                <span style={{ textAlign: 'center', fontWeight: 600 }}>시작일</span>
+                <input type="date" value={cfg.startDate} onChange={(e) => setCfg({ ...cfg, startDate: e.target.value })}
+                  style={{ padding: '8px 10px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, textAlign: 'center' }} />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#3c4043' }}>
+                <span style={{ textAlign: 'center', fontWeight: 600 }}>종료일</span>
+                <input type="date" value={cfg.endDate} onChange={(e) => setCfg({ ...cfg, endDate: e.target.value })}
+                  style={{ padding: '8px 10px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, textAlign: 'center' }} />
+              </label>
+            </div>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center', marginBottom: 20, cursor: 'pointer', fontSize: 14, color: '#3c4043' }}>
+              <input type="checkbox" checked={cfg.enabled} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} style={{ width: 16, height: 16 }} />
+              <span>온보딩 활성화 (체크 시, 기간 내에만 버튼 노출)</span>
+            </label>
+            {cfg.startDate && cfg.endDate && (
+              <div style={{
+                padding: '10px 14px', borderRadius: 8, marginBottom: 16, textAlign: 'center', fontSize: 13,
+                background: active ? '#e6f4ea' : '#f1f3f4', color: active ? '#1e8e3e' : '#5f6368',
+              }}>
+                오늘({today}) 기준 — {active ? '✓ 운영 기간 내 · 버튼 노출 중' : '운영 기간 아님 · 버튼 숨김'}
+              </div>
+            )}
+            <div style={{ textAlign: 'center' }}>
+              <button className="btn btn-primary" onClick={handleSave} disabled={saving}>{saving ? '저장 중...' : '저장'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===== 상품 관리 ===== */}
+      {tab === 'products' && (
+        <div>
+          <div className="upload-area" style={{ padding: '30px 24px', marginBottom: 20, opacity: uploading ? 0.6 : 1, maxWidth: 720, margin: '0 auto 20px' }}
+            onClick={() => !uploading && fileRef.current?.click()}>
+            <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: 'none' }} onChange={(e) => handleFile(e.target.files[0])} />
+            <div className="icon" style={{ textAlign: 'center' }}>{uploading ? '⏳' : '📦'}</div>
+            <h3 style={{ textAlign: 'center' }}>{uploading ? '처리 중...' : '상품 엑셀 업로드'}</h3>
+            <p style={{ textAlign: 'center' }}>열: 상품명 · 옵션명 · 판매링크 · 보유재고 · 원가 · 판매가 (업로드 시 기존 목록 교체) · 이미지는 아래 목록에서 등록</p>
+          </div>
+
+          {products.length > 0 && (
+            <div className="card" style={{ maxWidth: 960, margin: '0 auto' }}>
+              <div className="card-header">
+                <h2>상품 목록 ({products.length})</h2>
+                <button className="btn btn-sm btn-outline" onClick={handleClearProducts}>전체 삭제</button>
+              </div>
+              <div style={{ padding: '4px 16px 12px', textAlign: 'center', fontSize: 12.5, color: '#5f6368' }}>
+                이미지 칸을 클릭해 파일을 고르거나, 칸을 누른 뒤 <b>Ctrl+V</b>로 붙여넣거나, 이미지를 <b>드래그&드롭</b> 하세요. 같은 상품명은 이미지가 자동으로 동일하게 매칭됩니다.
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="data-table" style={{ width: '100%', textAlign: 'center' }}>
+                  <thead><tr>
+                    <th>이미지</th><th>상품명</th><th>옵션명</th><th>보유재고</th><th>잔여</th><th>원가</th><th>판매가</th><th>링크</th>
+                  </tr></thead>
+                  <tbody>
+                    {tableGroups.map((grp) => grp.rows.map((p, ri) => (
+                      <tr key={`${grp.name}__${ri}`}>
+                        {ri === 0 && (
+                          <td rowSpan={grp.rows.length} style={{ verticalAlign: 'middle' }}>
+                            <ImageCell
+                              productName={grp.name}
+                              src={images[grp.name] || grp.rows[0].image || ''}
+                              busy={imgBusy === grp.name}
+                              onUpload={(blob) => handleUploadImage(grp.name, blob)}
+                              onClear={() => handleClearImage(grp.name)}
+                            />
+                          </td>
+                        )}
+                        <td>{p.productName}</td>
+                        <td>{p.optionName}</td>
+                        <td>{won(p.stock)}</td>
+                        <td style={{ color: p.remaining === 0 ? '#d32f2f' : '#1e8e3e', fontWeight: 600 }}>{p.remaining === 0 ? '마감' : won(p.remaining)}</td>
+                        <td>{won(p.cost)}</td>
+                        <td>{won(p.price)}</td>
+                        <td>{p.link ? <a href={p.link} target="_blank" rel="noreferrer">보기</a> : '-'}</td>
+                      </tr>
+                    )))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===== 정산 ===== */}
+      {tab === 'settle' && (
+        <div className="card" style={{ maxWidth: 1040, margin: '0 auto' }}>
+          <div className="card-header">
+            <h2>정산 — 구매내역 ({orders.length}건 · 입금 {paidCount}/{orders.length})</h2>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <button className="btn btn-sm btn-primary" onClick={handleDownloadRecords} disabled={orders.length === 0}>기록 엑셀</button>
+              <button className="btn btn-sm btn-outline" onClick={handleDownloadInvoice} disabled={orders.length === 0}>송장 다운로드</button>
+              <button className="btn btn-sm btn-outline" onClick={handleDownloadShipping} disabled={orders.length === 0}>배송요청 다운로드</button>
+              <Link to="/jasa-sales/unpaid" className="btn btn-sm btn-outline">입금미완료 집계</Link>
+            </div>
+          </div>
+          <div style={{ padding: '8px 16px', textAlign: 'center', fontSize: 13, color: '#5f6368' }}>
+            택배비 주문당 {won(JASA_SHIPPING_FEE)}원 · 총 매출 {won(totalAmount)}원
+          </div>
+          {orders.length === 0 ? (
+            <div style={{ padding: 40, textAlign: 'center', color: '#5f6368' }}>아직 주문이 없습니다.</div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table" style={{ width: '100%', textAlign: 'center' }}>
+                <thead><tr>
+                  <th>구매일</th><th>지원자명</th><th>연락처</th><th>주소</th><th>구매상품</th><th>소계</th><th>택배비</th><th>총합계</th><th>입금</th><th>관리</th>
+                </tr></thead>
+                <tbody>
+                  {orders.map((o) => (
+                    <tr key={o.id}>
+                      <td>{o.orderDate}</td>
+                      <td>{o.name}</td>
+                      <td>{o.contact}</td>
+                      <td style={{ maxWidth: 220, whiteSpace: 'normal' }}>{o.address}</td>
+                      <td style={{ maxWidth: 260, whiteSpace: 'normal' }}>
+                        {(o.items || []).map((it, k) => (
+                          <div key={k}>{it.productName}{it.optionName ? ` (${it.optionName})` : ''} × {it.qty}</div>
+                        ))}
+                      </td>
+                      <td>{won(o.subtotal)}</td>
+                      <td>{won(o.shippingFee)}</td>
+                      <td style={{ fontWeight: 600 }}>{won(o.total)}</td>
+                      <td style={{ color: o.paid ? '#1e8e3e' : '#d32f2f', fontWeight: 600 }}>{o.paid ? '완료' : '미완료'}</td>
+                      <td>
+                        <button className="btn btn-sm btn-outline" style={{ color: '#d32f2f', borderColor: '#f3c0c0' }}
+                          onClick={() => handleDeleteOrder(o)}>삭제</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -552,6 +552,16 @@ body {
   outline: 2px solid #fff;
   outline-offset: -2px;
 }
+/* 입금요청(payment) 단계 — 파란 톤으로 "이제 입금" 신호 */
+.jasa-sparkle-btn.payment {
+  color: #fff;
+  background: linear-gradient(135deg, #5aa3ff 0%, #1a73e8 55%, #1559b8 100%);
+  animation: jasaGlowBlue 1.8s ease-in-out infinite;
+}
+@keyframes jasaGlowBlue {
+  0%, 100% { box-shadow: 0 0 4px rgba(26, 115, 232, 0.55), 0 0 2px rgba(26, 115, 232, 0.4); }
+  50% { box-shadow: 0 0 14px rgba(26, 115, 232, 0.9), 0 0 6px rgba(21, 89, 184, 0.7); }
+}
 .jasa-sparkle-star {
   animation: jasaTwinkle 1.4s ease-in-out infinite;
 }
@@ -562,6 +572,479 @@ body {
 @keyframes jasaTwinkle {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.55; transform: scale(1.25); }
+}
+
+/* ===== 자사판매 구매자 페이지 ===== */
+.jasa-page {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 0 16px 130px;
+}
+
+/* Hero band — light & clean */
+.jasa-hero {
+  text-align: center;
+  padding: 28px 24px 20px;
+  margin: 0 0 20px;
+}
+.jasa-hero h1 {
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: -0.5px;
+  margin-bottom: 6px;
+  color: #0f172a;
+}
+.jasa-hero p {
+  color: #6b7280;
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 480px;
+  margin: 0 auto;
+}
+
+/* Step indicator */
+.jasa-steps {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0;
+  margin: 0 auto 28px;
+  max-width: 480px;
+}
+.jasa-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #9ca3af;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.jasa-step .dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  background: #e5e7eb;
+  color: #9ca3af;
+  border: 2px solid #e5e7eb;
+  flex-shrink: 0;
+}
+.jasa-step.on {
+  color: #111827;
+}
+.jasa-step.on .dot {
+  background: #1a73e8;
+  color: #fff;
+  border-color: #1a73e8;
+}
+.jasa-steps .bar {
+  flex: 1;
+  height: 2px;
+  background: #e5e7eb;
+  margin: 0 6px;
+}
+
+/* ===== Product list (group header + options) ===== */
+.jasa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.jasa-group {
+  display: flex;
+  align-items: stretch;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  overflow: hidden;
+  transition: box-shadow 0.15s, border-color 0.15s;
+}
+.jasa-group:hover { box-shadow: 0 4px 14px rgba(0,0,0,0.07); }
+.jasa-group.sel { border-color: #1a73e8; box-shadow: 0 3px 14px rgba(26,115,232,0.15); }
+/* 좌측 이미지 열 — 카드 전체 높이를 채우는 연한 패널, 그 안에 정사각형 이미지 중앙 배치 */
+.jasa-group-thumbwrap {
+  align-self: stretch;
+  width: 132px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border-right: 1px solid #edeff2;
+}
+.jasa-group-thumb {
+  width: 132px;
+  height: 132px;
+  object-fit: cover;
+  background: #eef0f3;
+  flex-shrink: 0;
+}
+.jasa-group-thumb.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.jasa-group-thumb.empty::after {
+  content: '📷';
+  font-size: 28px;
+  opacity: 0.35;
+}
+/* 우측 본문 (상품명 + 옵션들) */
+.jasa-group-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 그룹 헤더 (상품명) */
+.jasa-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #f1f3f5;
+}
+/* 상품명 — 전체 표시(안 짤림), 가볍고 읽기 쉬운 두께 */
+.jasa-group-name {
+  flex: 1;
+  font-size: 16px;
+  font-weight: 600;
+  color: #1f2937;
+  line-height: 1.4;
+  letter-spacing: -0.2px;
+  word-break: keep-all;
+}
+.jasa-card-link {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: #1a73e8;
+  text-decoration: none;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 20px;
+  background: #e8f0fe;
+  transition: background 0.15s;
+}
+.jasa-card-link:hover { background: #d2e3fc; }
+
+/* 옵션 행 */
+.jasa-optlist { display: flex; flex-direction: column; padding: 6px; gap: 2px; }
+.jasa-optrow {
+  display: grid;
+  grid-template-columns: 1.7fr 1.1fr 0.9fr 140px;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1.5px solid transparent;
+  transition: background 0.12s, border-color 0.12s;
+}
+.jasa-optrow:hover { background: #f8fafc; }
+.jasa-optrow.picked { background: #e8f0fe; border-color: #1a73e8; }
+.jasa-optrow.soldout { opacity: 0.5; }
+.o-opt {
+  font-size: 15px;
+  font-weight: 500;
+  color: #374151;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 가격 — 강조 */
+.o-price {
+  font-size: 18px;
+  font-weight: 700;
+  color: #1a73e8;
+  letter-spacing: -0.3px;
+  white-space: nowrap;
+  text-align: right;
+}
+.o-price i { font-size: 12px; font-weight: 600; font-style: normal; margin-left: 2px; }
+.o-remain { display: flex; justify-content: center; }
+.o-qty { display: flex; justify-content: flex-end; }
+
+.jasa-soldout-tag {
+  font-size: 13px;
+  font-weight: 700;
+  color: #dc2626;
+  background: #fee2e2;
+  padding: 7px 18px;
+  border-radius: 10px;
+}
+
+/* Pagination */
+.jasa-pager {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 24px;
+}
+.jasa-pager button {
+  min-width: 36px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #e5e7eb;
+  background: #fff;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #374151;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.jasa-pager button:not(:disabled):hover { background: #f3f4f6; }
+.jasa-pager button.on {
+  background: #1a73e8;
+  border-color: #1a73e8;
+  color: #fff;
+}
+.jasa-pager button:disabled { color: #cbd5e1; cursor: not-allowed; }
+
+/* Stock badges */
+.jasa-remain {
+  font-size: 13px;
+  font-weight: 800;
+  padding: 4px 11px;
+  border-radius: 20px;
+  white-space: nowrap;
+  letter-spacing: 0.2px;
+  flex-shrink: 0;
+}
+.jasa-remain.ok {
+  background: #dcfce7;
+  color: #15803d;
+}
+.jasa-remain.low {
+  background: #fef3c7;
+  color: #b45309;
+}
+.jasa-remain.no {
+  background: #fee2e2;
+  color: #dc2626;
+  font-weight: 900;
+}
+
+/* Quantity stepper */
+.jasa-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1.5px solid #d1d5db;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+  flex-shrink: 0;
+}
+.jasa-stepper button {
+  width: 38px;
+  height: 38px;
+  border: none;
+  background: #f3f4f6;
+  font-size: 20px;
+  color: #1a73e8;
+  cursor: pointer;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s;
+  line-height: 1;
+}
+.jasa-stepper button:disabled {
+  color: #cbd5e1;
+  cursor: not-allowed;
+}
+.jasa-stepper button:not(:disabled):hover {
+  background: #e5e7eb;
+}
+.jasa-stepper input {
+  width: 46px;
+  height: 38px;
+  border: none;
+  border-left: 1.5px solid #e5e7eb;
+  border-right: 1.5px solid #e5e7eb;
+  text-align: center;
+  font-size: 17px;
+  font-weight: 900;
+  color: #111827;
+  -moz-appearance: textfield;
+  background: #fff;
+}
+.jasa-stepper input::-webkit-outer-spin-button,
+.jasa-stepper input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Sticky checkout bar — light & clean */
+.jasa-summary-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #fff;
+  border-top: 1px solid #e5e7eb;
+  box-shadow: 0 -2px 16px rgba(0,0,0,0.08);
+  padding: 14px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  z-index: 50;
+}
+.jasa-summary-text {
+  font-size: 14px;
+  color: #6b7280;
+}
+.jasa-summary-text b {
+  color: #dc2626;
+  font-size: 20px;
+  font-weight: 900;
+  margin-left: 2px;
+}
+
+/* CTA button */
+.jasa-cta {
+  background: #1a73e8;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  padding: 12px 36px;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(26,115,232,0.30);
+  transition: filter 0.15s, transform 0.1s;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+.jasa-cta:hover {
+  filter: brightness(1.06);
+}
+.jasa-cta:active {
+  transform: translateY(1px);
+}
+.jasa-cta:disabled {
+  background: #9ca3af;
+  color: #fff;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* Info panel (step 2 / payment) */
+.jasa-panel {
+  background: #fff;
+  border: 2px solid #e5e7eb;
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 28px;
+}
+.jasa-field {
+  margin-bottom: 16px;
+}
+.jasa-field label {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: #374151;
+  margin-bottom: 6px;
+  text-align: left;
+}
+.jasa-field input {
+  width: 100%;
+  padding: 12px 14px;
+  border: 2px solid #e5e7eb;
+  border-radius: 10px;
+  font-size: 15px;
+  box-sizing: border-box;
+  transition: border-color 0.15s;
+  color: #111827;
+}
+.jasa-field input:focus {
+  outline: none;
+  border-color: #1a1a2e;
+  box-shadow: 0 0 0 3px rgba(26,26,46,0.08);
+}
+
+/* Order recap */
+.jasa-recap {
+  background: #f8fafc;
+  border: 2px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 16px 18px;
+  margin-bottom: 20px;
+}
+.jasa-recap-row {
+  font-size: 14px;
+  color: #374151;
+  padding: 4px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.jasa-recap-row > span:first-child { flex: 1; min-width: 0; }
+.jasa-recap-row > span:last-child { flex-shrink: 0; white-space: nowrap; }
+.jasa-recap-total > span:last-child { flex-shrink: 0; white-space: nowrap; }
+.jasa-recap-total {
+  font-size: 18px;
+  font-weight: 900;
+  color: #111827;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 2px solid #e5e7eb;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+/* Alert */
+.jasa-alert {
+  max-width: 620px;
+  margin: 0 auto 18px;
+  padding: 13px 18px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  border-left: 4px solid;
+}
+.jasa-alert.err {
+  background: #fef2f2;
+  color: #dc2626;
+  border-left-color: #dc2626;
+}
+
+/* Mobile */
+@media (max-width: 600px) {
+  .jasa-hero { padding: 24px 16px 20px; }
+  .jasa-hero h1 { font-size: 22px; }
+  .jasa-group-thumbwrap { width: 104px; }
+  .jasa-group-thumb { width: 104px; height: 104px; }
+  .jasa-group-thumb.empty::after { font-size: 22px; }
+  .jasa-group-name { font-size: 15px; }
+  .jasa-optrow { grid-template-columns: 1fr auto auto; row-gap: 8px; column-gap: 10px; }
+  .o-opt { grid-column: 1 / -1; }
+  .o-price { text-align: left; }
+  .jasa-summary-bar { padding: 12px 16px; gap: 12px; flex-wrap: wrap; }
+  .jasa-summary-text { font-size: 13px; width: 100%; text-align: center; }
+  .jasa-cta { width: 100%; text-align: center; padding: 13px 20px; }
+  .jasa-panel { padding: 20px 16px; }
+  .jasa-steps { gap: 0; }
+  .jasa-step { font-size: 12px; }
+  .jasa-step .dot { width: 24px; height: 24px; font-size: 11px; }
 }
 
 /* row highlight on hover for quick scan */

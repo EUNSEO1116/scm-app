@@ -40,6 +40,7 @@ import CartonSpec from './pages/CartonSpec';
 import HelpAdmin from './pages/HelpAdmin';
 import JasaSales from './pages/JasaSales';
 import JasaSalesOnboarding from './pages/JasaSalesOnboarding';
+import JasaSalesUnpaid from './pages/JasaSalesUnpaid';
 
 // 딥링크(주소창 직접 접속·외부 링크)로 최초 접속하면 홈으로 보냄.
 // 단, 새로고침(reload)·뒤로/앞으로(back_forward)는 현재 페이지 유지.
@@ -54,7 +55,9 @@ function InitialRedirect() {
       // 구형 브라우저 폴백 (0=navigate, 1=reload, 2=back_forward)
       navType = ['navigate', 'reload', 'back_forward'][performance.navigation.type] || 'navigate';
     }
-    if (navType === 'navigate' && window.location.pathname !== '/') {
+    // 자사판매 구매자 페이지는 외부 공유링크로 직접 접속하므로 홈 리다이렉트 예외
+    const EXEMPT = ['/jasa-sales'];
+    if (navType === 'navigate' && window.location.pathname !== '/' && !EXEMPT.includes(window.location.pathname)) {
       navigate('/', { replace: true });
     }
   }, []); // 전체 페이지 로드 시 1회만 실행
@@ -100,6 +103,7 @@ function App() {
           <Route path="/carton-spec" element={<CartonSpec />} />
           <Route path="/jasa-sales" element={<JasaSales />} />
           <Route path="/jasa-sales/onboarding" element={<JasaSalesOnboarding />} />
+          <Route path="/jasa-sales/unpaid" element={<JasaSalesUnpaid />} />
           <Route path="/activity-log" element={<ActivityLog />} />
           <Route path="/cn-settlement/upload" element={<CnSettlementUpload />} />
           <Route path="/cn-settlement/dashboard" element={<CnSettlementDashboard />} />
