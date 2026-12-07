@@ -1,8 +1,15 @@
-// 자사판매 온보딩 설정 (서버 DB 저장)
-// store: jasa_sales_onboarding = { startDate, endDate, enabled }
+// 자사판매 온보딩 설정 + 회차(버전) 관리 (서버 DB 저장)
+//
+// [회차 버전화] 자사판매는 회차(기간)별로 상품·주문·정산을 완전히 분리 보존한다.
+//   index store: jasa_sales_versions = [{ id, label, startDate, orderEndDate, settleEndDate, enabled, createdAt }]
+//   current store: jasa_sales_current = <현재 회차 id(number)>
+//   회차별 데이터: jasa_sales_products_<id> / jasa_sales_orders_<id> / jasa_sales_img_index_<id>
+//   이미지 블롭: jasa_img_<id>_<n>
+//   레거시(마이그레이션 원본, 롤백용 보존): jasa_sales_onboarding / jasa_sales_products / jasa_sales_orders / jasa_sales_img_index
 import { dbStoreGet, dbStoreSet } from './dbApi';
 
-const STORE_KEY = 'jasa_sales_onboarding';
+const VERSIONS_KEY = 'jasa_sales_versions';
+const CURRENT_KEY = 'jasa_sales_current';
 
 // KST 기준 오늘 날짜 문자열 (YYYY-MM-DD)
 export const kstToday = () => {
@@ -11,69 +18,229 @@ export const kstToday = () => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 
+// YYYY-MM-DD → YYYY-MM (회차 기본 라벨)
+const yearMonth = (d) => (d && typeof d === 'string') ? d.slice(0, 7) : '';
+
+// ===== 마이그레이션 (레거시 단일 데이터 → 회차 1) =====
+// 세션 1회만 실행 (module-level promise 캐시). versions store 유무로 판단.
+let _migratePromise = null;
+async function ensureMigrated() {
+  if (_migratePromise) return _migratePromise;
+  _migratePromise = (async () => {
+    const existing = await dbStoreGet(VERSIONS_KEY);
+    if (Array.isArray(existing)) return; // 이미 마이그레이션됨([]도 마이그레이션 완료 센티넬)
+
+    // 레거시 데이터 수집
+    const legacyCfg = await dbStoreGet('jasa_sales_onboarding');
+    const legacyProducts = await dbStoreGet('jasa_sales_products');
+    const legacyOrders = await dbStoreGet('jasa_sales_orders');
+    const legacyImgIdx = await dbStoreGet('jasa_sales_img_index');
+
+    const hasLegacy =
+      (legacyCfg && typeof legacyCfg === 'object' && legacyCfg.startDate) ||
+      (Array.isArray(legacyProducts) && legacyProducts.length) ||
+      (Array.isArray(legacyOrders) && legacyOrders.length);
+
+    if (!hasLegacy) {
+      await dbStoreSet(VERSIONS_KEY, [], { skipLog: true }); // 신규 설치: 빈 센티넬
+      return;
+    }
+
+    const startDate = (legacyCfg && legacyCfg.startDate) || '';
+    const v = {
+      id: 1,
+      label: yearMonth(startDate) || kstToday().slice(0, 7),
+      startDate,
+      orderEndDate: (legacyCfg && legacyCfg.endDate) || '',
+      settleEndDate: '',
+      enabled: !!(legacyCfg && legacyCfg.enabled),
+      createdAt: kstToday(),
+    };
+    await dbStoreSet('jasa_sales_products_1', Array.isArray(legacyProducts) ? legacyProducts : [], { skipLog: true });
+    await dbStoreSet('jasa_sales_orders_1', Array.isArray(legacyOrders) ? legacyOrders : [], { skipLog: true });
+    if (legacyImgIdx && typeof legacyImgIdx === 'object' && !Array.isArray(legacyImgIdx)) {
+      // 기존 jasa_img_<n> 블롭을 그대로 참조 (문자열 키 복사)
+      await dbStoreSet('jasa_sales_img_index_1', legacyImgIdx, { skipLog: true });
+    }
+    await dbStoreSet(VERSIONS_KEY, [v], { skipLog: true });
+    await dbStoreSet(CURRENT_KEY, 1, { skipLog: true });
+  })();
+  return _migratePromise;
+}
+
+// ===== 회차(버전) 관리 =====
+export async function getJasaVersions() {
+  await ensureMigrated();
+  const v = await dbStoreGet(VERSIONS_KEY);
+  return Array.isArray(v) ? v : [];
+}
+
+async function saveJasaVersions(list) {
+  return dbStoreSet(VERSIONS_KEY, list, { skipLog: true });
+}
+
+// 현재 회차 id (없으면 최신 회차로 폴백, 그래도 없으면 null)
+async function resolveCurrentId() {
+  const versions = await getJasaVersions();
+  if (!versions.length) return null;
+  const cur = await dbStoreGet(CURRENT_KEY);
+  if (typeof cur === 'number' && versions.some(v => v.id === cur)) return cur;
+  const latest = Math.max(...versions.map(v => v.id));
+  await dbStoreSet(CURRENT_KEY, latest, { skipLog: true });
+  return latest;
+}
+
+export async function getCurrentVersionId() {
+  return resolveCurrentId();
+}
+
+export async function setCurrentVersionId(id) {
+  await ensureMigrated();
+  await dbStoreSet(CURRENT_KEY, id, { skipLog: true });
+  return true;
+}
+
+export async function getCurrentVersion() {
+  const id = await resolveCurrentId();
+  if (id == null) return null;
+  const versions = await getJasaVersions();
+  return versions.find(v => v.id === id) || null;
+}
+
+// 새 회차 시작 → 새 id 생성, 현재 회차로 지정
+export async function startNewVersion({ label, startDate, orderEndDate, settleEndDate, enabled } = {}) {
+  const versions = await getJasaVersions();
+  const id = versions.length ? Math.max(...versions.map(v => v.id)) + 1 : 1;
+  const v = {
+    id,
+    label: label || yearMonth(startDate) || kstToday().slice(0, 7),
+    startDate: startDate || '',
+    orderEndDate: orderEndDate || '',
+    settleEndDate: settleEndDate || '',
+    enabled: enabled !== false,
+    createdAt: kstToday(),
+  };
+  await saveJasaVersions([...versions, v]);
+  await dbStoreSet(CURRENT_KEY, id, { skipLog: true });
+  return v;
+}
+
+// ===== 온보딩 설정 (현재 회차 기준) =====
 export async function getJasaOnboarding() {
-  const cfg = await dbStoreGet(STORE_KEY);
-  if (!cfg || typeof cfg !== 'object') return { startDate: '', endDate: '', enabled: false };
-  return { startDate: cfg.startDate || '', endDate: cfg.endDate || '', enabled: !!cfg.enabled };
+  const v = await getCurrentVersion();
+  if (!v) return { id: null, label: '', startDate: '', orderEndDate: '', endDate: '', settleEndDate: '', enabled: false };
+  return {
+    id: v.id,
+    label: v.label || '',
+    startDate: v.startDate || '',
+    orderEndDate: v.orderEndDate || '',
+    endDate: v.orderEndDate || '', // 레거시 호환 별칭
+    settleEndDate: v.settleEndDate || '',
+    enabled: !!v.enabled,
+  };
 }
 
+// 현재 회차 설정 저장 (없으면 회차 1 생성)
 export async function saveJasaOnboarding(cfg) {
-  return dbStoreSet(STORE_KEY, {
+  const orderEndDate = cfg.orderEndDate || cfg.endDate || '';
+  const versions = await getJasaVersions();
+  const curId = await resolveCurrentId();
+  if (curId == null) {
+    const v = {
+      id: 1,
+      label: cfg.label || yearMonth(cfg.startDate) || kstToday().slice(0, 7),
+      startDate: cfg.startDate || '',
+      orderEndDate,
+      settleEndDate: cfg.settleEndDate || '',
+      enabled: !!cfg.enabled,
+      createdAt: kstToday(),
+    };
+    await saveJasaVersions([v]);
+    await dbStoreSet(CURRENT_KEY, 1, { skipLog: true });
+    return true;
+  }
+  const next = versions.map(v => v.id === curId ? {
+    ...v,
+    label: cfg.label !== undefined ? cfg.label : v.label,
     startDate: cfg.startDate || '',
-    endDate: cfg.endDate || '',
+    orderEndDate,
+    settleEndDate: cfg.settleEndDate || '',
     enabled: !!cfg.enabled,
-  }, { logDesc: '자사판매 온보딩 설정' });
+  } : v);
+  return saveJasaVersions(next);
 }
 
-// 오늘이 운영 기간 내 && enabled 이면 true
+// 오늘이 주문 접수 기간이면 true
 export function isJasaActive(cfg, today = kstToday()) {
   return getJasaPhase(cfg, today) === 'ordering';
 }
 
-// 판매 단계: ordering(주문접수) | payment(입금요청, 기간 종료 후) | closed(미설정·시작 전·비활성)
+// 판매 단계 (3단계):
+//   closed   : 미설정 · 시작 전 · 비활성 · 정산마감 후(보존)
+//   ordering : 시작일 ~ 주문마감일 (주문 접수)
+//   payment  : 주문마감일 다음날 ~ 정산마감일 (입금/정산)
 export function getJasaPhase(cfg, today = kstToday()) {
-  if (!cfg || !cfg.enabled || !cfg.startDate || !cfg.endDate) return 'closed';
+  if (!cfg || !cfg.enabled || !cfg.startDate) return 'closed';
+  const orderEnd = cfg.orderEndDate || cfg.endDate || '';
+  if (!orderEnd) return 'closed';
   if (today < cfg.startDate) return 'closed';
-  if (today > cfg.endDate) return 'payment';
-  return 'ordering';
+  if (today <= orderEnd) return 'ordering';
+  const settle = cfg.settleEndDate || '';
+  if (settle && today > settle) return 'closed'; // 정산 종료 → 보존(비노출)
+  return 'payment';
+}
+
+// ===== 회차별 데이터 store 키 해석 (id 미지정 시 현재 회차) =====
+async function versionKey(prefix, id) {
+  const vid = (id != null) ? id : await resolveCurrentId();
+  return vid != null ? `${prefix}_${vid}` : null;
 }
 
 // ===== 상품 (업로드 목록) =====
-export async function getJasaProducts() {
-  const p = await dbStoreGet('jasa_sales_products');
+export async function getJasaProducts(id) {
+  const key = await versionKey('jasa_sales_products', id);
+  if (!key) return [];
+  const p = await dbStoreGet(key);
   return Array.isArray(p) ? p : [];
 }
-export async function saveJasaProducts(list) {
-  return dbStoreSet('jasa_sales_products', list, { logDesc: '자사판매 상품 업로드' });
+export async function saveJasaProducts(list, id) {
+  const key = await versionKey('jasa_sales_products', id);
+  if (!key) return false;
+  return dbStoreSet(key, list, { logDesc: '자사판매 상품 업로드' });
 }
 
 // ===== 주문/정산/입금 기록 =====
-export async function getJasaOrders() {
-  const o = await dbStoreGet('jasa_sales_orders');
+export async function getJasaOrders(id) {
+  const key = await versionKey('jasa_sales_orders', id);
+  if (!key) return [];
+  const o = await dbStoreGet(key);
   return Array.isArray(o) ? o : [];
 }
-export async function saveJasaOrders(list) {
-  return dbStoreSet('jasa_sales_orders', list, { logDesc: '자사판매 주문' });
+export async function saveJasaOrders(list, id) {
+  const key = await versionKey('jasa_sales_orders', id);
+  if (!key) return false;
+  return dbStoreSet(key, list, { logDesc: '자사판매 주문' });
 }
 
-// ===== 상품 이미지 (상품명 기준 · 상품별 개별 store) =====
-// index store: jasa_sales_img_index = { [상품명]: 'jasa_img_<n>' }
-// 같은 상품명은 같은 store를 재사용 → 자동 동일 매칭. 판매기간 종료 시 전체 비움(용량 확보).
-const IMG_INDEX_KEY = 'jasa_sales_img_index';
-
-export async function getJasaImageIndex() {
-  const idx = await dbStoreGet(IMG_INDEX_KEY);
+// ===== 상품 이미지 (회차별 · 상품명 기준 · 상품별 개별 store) =====
+// index store: jasa_sales_img_index_<id> = { [상품명]: 'jasa_img_<id>_<n>' }
+export async function getJasaImageIndex(id) {
+  const key = await versionKey('jasa_sales_img_index', id);
+  if (!key) return {};
+  const idx = await dbStoreGet(key);
   return (idx && typeof idx === 'object' && !Array.isArray(idx)) ? idx : {};
 }
 
-async function saveJasaImageIndex(idx) {
-  return dbStoreSet(IMG_INDEX_KEY, idx, { skipLog: true });
+async function saveJasaImageIndex(idx, id) {
+  const key = await versionKey('jasa_sales_img_index', id);
+  if (!key) return false;
+  return dbStoreSet(key, idx, { skipLog: true });
 }
 
 // 상품명 하나의 이미지 dataURL 반환 (없으면 '')
-export async function getJasaImage(productName) {
+export async function getJasaImage(productName, id) {
   if (!productName) return '';
-  const idx = await getJasaImageIndex();
+  const idx = await getJasaImageIndex(id);
   const store = idx[productName];
   if (!store) return '';
   const data = await dbStoreGet(store);
@@ -81,8 +248,8 @@ export async function getJasaImage(productName) {
 }
 
 // 모든 상품 이미지 { [상품명]: dataURL } 반환
-export async function getAllJasaImages() {
-  const idx = await getJasaImageIndex();
+export async function getAllJasaImages(id) {
+  const idx = await getJasaImageIndex(id);
   const names = Object.keys(idx);
   const out = {};
   await Promise.all(names.map(async (name) => {
@@ -93,44 +260,46 @@ export async function getAllJasaImages() {
 }
 
 // 상품명 기준 이미지 저장 (같은 상품명은 같은 store 재사용)
-export async function saveJasaImage(productName, dataUrl) {
+export async function saveJasaImage(productName, dataUrl, id) {
   if (!productName) return false;
-  const idx = await getJasaImageIndex();
+  const vid = (id != null) ? id : await resolveCurrentId();
+  if (vid == null) return false;
+  const idx = await getJasaImageIndex(vid);
   let store = idx[productName];
   if (!store) {
     let max = 0;
     for (const s of Object.values(idx)) {
-      const m = /^jasa_img_(\d+)$/.exec(s || '');
+      const m = new RegExp(`^jasa_img_(?:${vid}_)?(\\d+)$`).exec(s || '');
       if (m) max = Math.max(max, Number(m[1]));
     }
-    store = `jasa_img_${max + 1}`;
+    store = `jasa_img_${vid}_${max + 1}`;
     idx[productName] = store;
   }
   const ok = await dbStoreSet(store, dataUrl, { skipLog: true });
-  if (ok) await saveJasaImageIndex(idx);
+  if (ok) await saveJasaImageIndex(idx, vid);
   return ok;
 }
 
 // 상품명 기준 이미지 삭제
-export async function deleteJasaImage(productName) {
+export async function deleteJasaImage(productName, id) {
   if (!productName) return false;
-  const idx = await getJasaImageIndex();
+  const idx = await getJasaImageIndex(id);
   const store = idx[productName];
   if (store) {
     await dbStoreSet(store, '', { skipLog: true });
     delete idx[productName];
-    await saveJasaImageIndex(idx);
+    await saveJasaImageIndex(idx, id);
   }
   return true;
 }
 
-// 모든 자사판매 이미지 비우기 (판매기간 종료 시 용량 확보)
-export async function clearJasaImages() {
-  const idx = await getJasaImageIndex();
+// 회차 이미지 전체 비우기 (용량 확보용)
+export async function clearJasaImages(id) {
+  const idx = await getJasaImageIndex(id);
   const stores = Object.values(idx);
   if (!stores.length) return true;
   await Promise.all(stores.map(s => dbStoreSet(s, '', { skipLog: true })));
-  await saveJasaImageIndex({});
+  await saveJasaImageIndex({}, id);
   return true;
 }
 

@@ -2,10 +2,11 @@ import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import {
-  getJasaOnboarding, saveJasaOnboarding, isJasaActive, kstToday, getJasaPhase,
+  getJasaOnboarding, saveJasaOnboarding, kstToday, getJasaPhase,
   getJasaProducts, saveJasaProducts,
   getJasaOrders, saveJasaOrders, computeRemaining, JASA_SHIPPING_FEE,
-  getAllJasaImages, saveJasaImage, deleteJasaImage, clearJasaImages,
+  getAllJasaImages, saveJasaImage, deleteJasaImage,
+  getJasaVersions, getCurrentVersionId, setCurrentVersionId, startNewVersion,
 } from '../utils/jasaSales';
 
 const won = (n) => Number(n || 0).toLocaleString('ko-KR');
@@ -107,7 +108,9 @@ function mapHeader(h) {
 
 export default function JasaSalesOnboarding() {
   const [tab, setTab] = useState('period'); // period | products | settle
-  const [cfg, setCfg] = useState({ startDate: '', endDate: '', enabled: false });
+  const [cfg, setCfg] = useState({ label: '', startDate: '', orderEndDate: '', settleEndDate: '', enabled: false });
+  const [versions, setVersions] = useState([]);
+  const [currentId, setCurrentId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
@@ -121,19 +124,44 @@ export default function JasaSalesOnboarding() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([getJasaOnboarding(), getJasaProducts(), getJasaOrders(), getAllJasaImages()]).then(([c, p, o, imgs]) => {
+    (async () => {
+      const vers = await getJasaVersions();
+      const curId = await getCurrentVersionId();
+      const [c, p, o, imgs] = await Promise.all([getJasaOnboarding(), getJasaProducts(), getJasaOrders(), getAllJasaImages()]);
       if (!alive) return;
+      setVersions(vers); setCurrentId(curId);
       setCfg(c); setProducts(p); setOrders(o); setImages(imgs); setLoading(false);
-      // 판매기간 종료 후에는 이미지 자동 비움 (용량 확보)
-      if (getJasaPhase(c) === 'payment' && Object.keys(imgs).length) {
-        clearJasaImages().then(() => { if (alive) setImages({}); });
-      }
-    });
+    })();
     return () => { alive = false; };
   }, []);
 
+  // 회차 전환 후 현재 회차 데이터 다시 로드
+  const reloadVersionData = async () => {
+    const [c, p, o, imgs] = await Promise.all([getJasaOnboarding(), getJasaProducts(), getJasaOrders(), getAllJasaImages()]);
+    setCfg(c); setProducts(p); setOrders(o); setImages(imgs);
+  };
+
+  const handleSwitchVersion = async (id) => {
+    setMessage(null);
+    await setCurrentVersionId(id);
+    setCurrentId(id);
+    await reloadVersionData();
+  };
+
+  const handleNewVersion = async () => {
+    if (!window.confirm('새 회차를 시작할까요?\n상품·주문·정산이 비어 있는 새 회차가 생성되고 현재 회차로 전환됩니다.\n(이전 회차 기록은 그대로 보존됩니다)')) return;
+    const label = window.prompt('새 회차 이름(라벨)을 입력하세요. 예) 2026-12', kstToday().slice(0, 7));
+    if (label === null) return;
+    const v = await startNewVersion({ label: label || kstToday().slice(0, 7), startDate: '', orderEndDate: '', settleEndDate: '', enabled: false });
+    const vers = await getJasaVersions();
+    setVersions(vers); setCurrentId(v.id);
+    await reloadVersionData();
+    notify('success', `${v.id}회차(${v.label})를 시작했습니다.`);
+  };
+
   const today = kstToday();
-  const active = isJasaActive(cfg, today);
+  const phase = getJasaPhase(cfg, today);
+  const currentVersion = versions.find(v => v.id === currentId) || null;
   const withRemain = computeRemaining(products, orders);
   // 상품명 기준으로 묶기 (이미지 셀 rowSpan 병합이 항상 깔끔하게 되도록)
   const tableGroups = (() => {
@@ -150,10 +178,16 @@ export default function JasaSalesOnboarding() {
 
   const handleSave = async () => {
     setMessage(null);
-    if (!cfg.startDate || !cfg.endDate) return notify('error', '시작일과 종료일을 모두 입력하세요.');
-    if (cfg.startDate > cfg.endDate) return notify('error', '시작일이 종료일보다 늦을 수 없습니다.');
+    if (!cfg.startDate || !cfg.orderEndDate) return notify('error', '시작일과 주문마감일을 모두 입력하세요.');
+    if (cfg.startDate > cfg.orderEndDate) return notify('error', '시작일이 주문마감일보다 늦을 수 없습니다.');
+    if (cfg.settleEndDate && cfg.settleEndDate < cfg.orderEndDate) return notify('error', '정산마감일은 주문마감일 이후여야 합니다.');
     setSaving(true);
     const ok = await saveJasaOnboarding(cfg);
+    if (ok) {
+      const vers = await getJasaVersions();
+      const cid = await getCurrentVersionId();
+      setVersions(vers); setCurrentId(cid);
+    }
     setSaving(false);
     notify(ok ? 'success' : 'error', ok ? '저장되었습니다.' : '저장에 실패했습니다.');
   };
@@ -232,35 +266,54 @@ export default function JasaSalesOnboarding() {
     if (ok) { setProducts([]); notify('success', '상품 목록을 비웠습니다.'); }
   };
 
-  // 기록 엑셀 다운로드 (지원자명·연락처·주소·상품명·옵션명·구매갯수·총금액·택배비·자사구매일)
-  const handleDownloadRecords = () => {
-    const aoa = [['자사구매일', '지원자명', '연락처', '주소', '상품명', '옵션명', '구매갯수', '상품소계', '택배비', '총합계', '입금여부', '입금일']];
-    for (const o of orders) {
-      const items = o.items || [];
-      items.forEach((it, idx) => {
-        aoa.push([
-          idx === 0 ? (o.orderDate || '') : '',
-          idx === 0 ? (o.name || '') : '',
-          idx === 0 ? (o.contact || '') : '',
-          idx === 0 ? (o.address || '') : '',
-          it.productName || '',
-          it.optionName || '',
-          Number(it.qty || 0),
-          idx === 0 ? Number(o.subtotal || 0) : '',
-          idx === 0 ? Number(o.shippingFee || 0) : '',
-          idx === 0 ? Number(o.total || 0) : '',
-          idx === 0 ? (o.paid ? '완료' : '미완료') : '',
-          idx === 0 ? (o.paidDate || '') : '',
-        ]);
-      });
-      if (items.length === 0) {
-        aoa.push([o.orderDate || '', o.name || '', o.contact || '', o.address || '', '', '', '', Number(o.subtotal || 0), Number(o.shippingFee || 0), Number(o.total || 0), o.paid ? '완료' : '미완료', o.paidDate || '']);
+  // 연간 기록 엑셀 — 모든 회차 집계(요약 시트) + 전 회차 주문 상세(통합상세 시트)
+  const handleDownloadRecords = async () => {
+    setMessage(null);
+    const vers = await getJasaVersions();
+    if (!vers.length) return notify('error', '기록할 회차가 없습니다.');
+    const perVersion = await Promise.all(vers.map(async (v) => ({ v, ord: await getJasaOrders(v.id) })));
+
+    // 1) 요약 시트 — 회차별 집계 + 합계
+    const sumAoa = [['회차', '라벨', '시작일', '주문마감', '정산마감', '주문건수', '총매출', '입금완료액', '미입금액']];
+    let gTotal = 0, gPaid = 0;
+    for (const { v, ord } of perVersion) {
+      const total = ord.reduce((s, o) => s + Number(o.total || 0), 0);
+      const paid = ord.filter(o => o.paid).reduce((s, o) => s + Number(o.total || 0), 0);
+      gTotal += total; gPaid += paid;
+      sumAoa.push([v.id, v.label || '', v.startDate || '', v.orderEndDate || '', v.settleEndDate || '', ord.length, total, paid, total - paid]);
+    }
+    sumAoa.push(['', '', '', '', '합계', perVersion.reduce((s, x) => s + x.ord.length, 0), gTotal, gPaid, gTotal - gPaid]);
+
+    // 2) 통합상세 시트 — 전 회차 주문(옵션 1줄당 1행, 지원자 정보는 첫 행에만)
+    const detAoa = [['회차', '라벨', '자사구매일', '지원자명', '연락처', '주소', '상품명', '옵션명', '구매갯수', '상품소계', '택배비', '총합계', '입금여부', '입금일']];
+    for (const { v, ord } of perVersion) {
+      for (const o of ord) {
+        const items = o.items || [];
+        if (items.length === 0) {
+          detAoa.push([v.id, v.label || '', o.orderDate || '', o.name || '', o.contact || '', o.address || '', '', '', '', Number(o.subtotal || 0), Number(o.shippingFee || 0), Number(o.total || 0), o.paid ? '완료' : '미완료', o.paidDate || '']);
+          continue;
+        }
+        items.forEach((it, idx) => {
+          detAoa.push([
+            idx === 0 ? v.id : '', idx === 0 ? (v.label || '') : '',
+            idx === 0 ? (o.orderDate || '') : '', idx === 0 ? (o.name || '') : '',
+            idx === 0 ? (o.contact || '') : '', idx === 0 ? (o.address || '') : '',
+            it.productName || '', it.optionName || '', Number(it.qty || 0),
+            idx === 0 ? Number(o.subtotal || 0) : '', idx === 0 ? Number(o.shippingFee || 0) : '',
+            idx === 0 ? Number(o.total || 0) : '', idx === 0 ? (o.paid ? '완료' : '미완료') : '', idx === 0 ? (o.paidDate || '') : '',
+          ]);
+        });
       }
     }
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
+
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, '자사판매기록');
-    XLSX.writeFile(wb, `자사판매_기록_${today}.xlsx`);
+    const ws1 = XLSX.utils.aoa_to_sheet(sumAoa);
+    ws1['!cols'] = [{ wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 9 }, { wch: 13 }, { wch: 13 }, { wch: 13 }];
+    XLSX.utils.book_append_sheet(wb, ws1, '요약');
+    const ws2 = XLSX.utils.aoa_to_sheet(detAoa);
+    ws2['!cols'] = [{ wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 36 }, { wch: 28 }, { wch: 14 }, { wch: 8 }, { wch: 11 }, { wch: 9 }, { wch: 11 }, { wch: 8 }, { wch: 12 }];
+    XLSX.utils.book_append_sheet(wb, ws2, '통합상세');
+    XLSX.writeFile(wb, `자사판매_연간기록_${today}.xlsx`);
   };
 
   // 송장신청 양식 — 주문 1건당 1행 (헤더는 택배사 템플릿과 동일)
@@ -347,36 +400,71 @@ export default function JasaSalesOnboarding() {
         </div>
       )}
 
+      {tab !== 'period' && currentVersion && (
+        <div style={{ textAlign: 'center', marginBottom: 14, fontSize: 13, color: '#5f6368' }}>
+          현재 회차 — <b style={{ color: '#1a73e8' }}>{currentVersion.id}회차 · {currentVersion.label || '(라벨 없음)'}</b> 의 {tab === 'products' ? '상품' : '정산'}을 보고 있습니다
+        </div>
+      )}
+
       {/* ===== 기간 설정 ===== */}
       {tab === 'period' && (
         <div className="card" style={{ maxWidth: 560, margin: '0 auto' }}>
-          <div className="card-header"><h2>자사판매 기간 설정</h2></div>
+          <div className="card-header"><h2>자사판매 회차 설정</h2></div>
           <div style={{ padding: 20 }}>
-            <p style={{ textAlign: 'center', color: '#5f6368', fontSize: 14, marginTop: 0, marginBottom: 20 }}>
-              운영 기간을 설정하면, 그 기간에만 상단 메뉴에 반짝이는 <b>자사판매</b> 버튼이 나타납니다.
+            {/* 회차 선택 + 새 회차 시작 */}
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'center', marginBottom: 16, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: '#3c4043' }}>회차</span>
+              {versions.length > 0 ? (
+                <select value={currentId ?? ''} onChange={(e) => handleSwitchVersion(Number(e.target.value))}
+                  style={{ padding: '8px 12px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, background: '#fff', minWidth: 180 }}>
+                  {[...versions].sort((a, b) => b.id - a.id).map(v => (
+                    <option key={v.id} value={v.id}>{v.id}회차 · {v.label || '(라벨 없음)'}</option>
+                  ))}
+                </select>
+              ) : (
+                <span style={{ fontSize: 13, color: '#9aa0a6' }}>아직 회차가 없습니다 — 저장하면 1회차가 생성됩니다</span>
+              )}
+              <button className="btn btn-sm btn-outline" onClick={handleNewVersion}>+ 새 회차 시작</button>
+            </div>
+
+            <p style={{ textAlign: 'center', color: '#5f6368', fontSize: 13, marginTop: 0, marginBottom: 18 }}>
+              회차별로 상품·주문·정산이 <b>따로 보존</b>됩니다. 주문마감일까지는 구매 접수, 그 이후 정산마감일까지는 입금/정산 단계입니다.
             </p>
-            <div style={{ display: 'flex', gap: 12, justifyContent: 'center', marginBottom: 20 }}>
+
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#3c4043', maxWidth: 320, margin: '0 auto 16px' }}>
+              <span style={{ textAlign: 'center', fontWeight: 600 }}>회차 이름(라벨)</span>
+              <input type="text" value={cfg.label} placeholder="예) 2026-12" onChange={(e) => setCfg({ ...cfg, label: e.target.value })}
+                style={{ padding: '8px 10px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, textAlign: 'center' }} />
+            </label>
+
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginBottom: 20, flexWrap: 'wrap' }}>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#3c4043' }}>
                 <span style={{ textAlign: 'center', fontWeight: 600 }}>시작일</span>
                 <input type="date" value={cfg.startDate} onChange={(e) => setCfg({ ...cfg, startDate: e.target.value })}
                   style={{ padding: '8px 10px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, textAlign: 'center' }} />
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#3c4043' }}>
-                <span style={{ textAlign: 'center', fontWeight: 600 }}>종료일</span>
-                <input type="date" value={cfg.endDate} onChange={(e) => setCfg({ ...cfg, endDate: e.target.value })}
+                <span style={{ textAlign: 'center', fontWeight: 600 }}>주문마감일</span>
+                <input type="date" value={cfg.orderEndDate} onChange={(e) => setCfg({ ...cfg, orderEndDate: e.target.value })}
+                  style={{ padding: '8px 10px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, textAlign: 'center' }} />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, color: '#3c4043' }}>
+                <span style={{ textAlign: 'center', fontWeight: 600 }}>정산마감일<span style={{ color: '#9aa0a6', fontWeight: 400 }}> (선택)</span></span>
+                <input type="date" value={cfg.settleEndDate} onChange={(e) => setCfg({ ...cfg, settleEndDate: e.target.value })}
                   style={{ padding: '8px 10px', border: '1px solid #dadce0', borderRadius: 8, fontSize: 14, textAlign: 'center' }} />
               </label>
             </div>
             <label style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center', marginBottom: 20, cursor: 'pointer', fontSize: 14, color: '#3c4043' }}>
               <input type="checkbox" checked={cfg.enabled} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} style={{ width: 16, height: 16 }} />
-              <span>온보딩 활성화 (체크 시, 기간 내에만 버튼 노출)</span>
+              <span>이 회차 활성화 (체크 시, 단계에 맞춰 버튼 노출)</span>
             </label>
-            {cfg.startDate && cfg.endDate && (
+            {cfg.startDate && cfg.orderEndDate && (
               <div style={{
                 padding: '10px 14px', borderRadius: 8, marginBottom: 16, textAlign: 'center', fontSize: 13,
-                background: active ? '#e6f4ea' : '#f1f3f4', color: active ? '#1e8e3e' : '#5f6368',
+                background: phase === 'ordering' ? '#e6f4ea' : (phase === 'payment' ? '#e8f0fe' : '#f1f3f4'),
+                color: phase === 'ordering' ? '#1e8e3e' : (phase === 'payment' ? '#1a73e8' : '#5f6368'),
               }}>
-                오늘({today}) 기준 — {active ? '✓ 운영 기간 내 · 버튼 노출 중' : '운영 기간 아님 · 버튼 숨김'}
+                오늘({today}) 기준 — {phase === 'ordering' ? '✓ 주문 접수 중 · 버튼 노출' : (phase === 'payment' ? '💳 입금/정산 단계 · 입금 버튼 노출' : '운영 기간 아님 · 버튼 숨김')}
               </div>
             )}
             <div style={{ textAlign: 'center' }}>
@@ -448,7 +536,7 @@ export default function JasaSalesOnboarding() {
           <div className="card-header">
             <h2>정산 — 구매내역 ({orders.length}건 · 입금 {paidCount}/{orders.length})</h2>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <button className="btn btn-sm btn-primary" onClick={handleDownloadRecords} disabled={orders.length === 0}>기록 엑셀</button>
+              <button className="btn btn-sm btn-primary" onClick={handleDownloadRecords} disabled={versions.length === 0}>연간 기록 엑셀</button>
               <button className="btn btn-sm btn-outline" onClick={handleDownloadInvoice} disabled={orders.length === 0}>송장 다운로드</button>
               <button className="btn btn-sm btn-outline" onClick={handleDownloadShipping} disabled={orders.length === 0}>배송요청 다운로드</button>
               <Link to="/jasa-sales/unpaid" className="btn btn-sm btn-outline">입금미완료 집계</Link>
