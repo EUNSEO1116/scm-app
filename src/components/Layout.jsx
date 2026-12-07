@@ -2,6 +2,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { getSurgeForDisplay } from '../utils/salesSurge.js';
 import { dbStoreGet } from '../utils/dbApi';
+import { getJasaOnboarding, isJasaActive } from '../utils/jasaSales';
 import HelpButton from './HelpButton';
 import { pathToPageKey } from '../tutorials/pageRegistry';
 
@@ -44,6 +45,8 @@ const navItems = [
     { label: '절감 대시보드', path: '/dashboard' },
     { label: 'FBC 품목', path: '/fbc/items' },
     { label: '* FBC 사전계산기', path: '/fbc/pallet' },
+    { section: '자사판매' },
+    { label: '자사판매 온보딩', path: '/jasa-sales/onboarding' },
   ]},
 ];
 
@@ -107,6 +110,7 @@ export default function Layout({ children }) {
   const [openMenu, setOpenMenu] = useState(null);
   const [surgeCount, setSurgeCount] = useState(0);
   const [remarketCount, setRemarketCount] = useState(0);
+  const [jasaActive, setJasaActive] = useState(false);
 
   const isHome = location.pathname === '/';
 
@@ -120,6 +124,10 @@ export default function Layout({ children }) {
     // 재마케팅 미조치 건수 (품절분석 메뉴 뱃지)
     dbStoreGet('soldout_remarket_events').then(list => {
       if (alive && Array.isArray(list)) setRemarketCount(list.filter(e => e.status === 'pending').length);
+    }).catch(() => {});
+    // 자사판매 온보딩 — 오늘이 운영 기간 내면 반짝 버튼 노출
+    getJasaOnboarding().then(cfg => {
+      if (alive) setJasaActive(isJasaActive(cfg));
     }).catch(() => {});
     return () => { alive = false; };
   }, [location.pathname]);
@@ -140,6 +148,16 @@ export default function Layout({ children }) {
           {navItems.map(item => (
             <NavGroup key={item.id} item={item} openMenu={openMenu} setOpenMenu={setOpenMenu} counts={counts} />
           ))}
+          {jasaActive && (
+            <NavLink
+              to="/jasa-sales"
+              className={({ isActive }) => `jasa-sparkle-btn${isActive ? ' active' : ''}`}
+              onClick={() => setOpenMenu(null)}
+            >
+              <span className="jasa-sparkle-star">✨</span>
+              <span>자사판매</span>
+            </NavLink>
+          )}
         </nav>
 
         <div className="topbar-right">

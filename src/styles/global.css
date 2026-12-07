@@ -527,6 +527,43 @@ body {
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* 자사판매 반짝 버튼 (기간 한정 노출) */
+.jasa-sparkle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 13px;
+  margin-left: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #5a4300;
+  text-decoration: none;
+  white-space: nowrap;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #ffe08a 0%, #ffc83d 45%, #f7a900 100%);
+  box-shadow: 0 0 0 rgba(255, 200, 61, 0.7);
+  animation: jasaGlow 1.8s ease-in-out infinite;
+}
+.jasa-sparkle-btn:hover {
+  filter: brightness(1.06);
+}
+.jasa-sparkle-btn.active {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}
+.jasa-sparkle-star {
+  animation: jasaTwinkle 1.4s ease-in-out infinite;
+}
+@keyframes jasaGlow {
+  0%, 100% { box-shadow: 0 0 4px rgba(255, 200, 61, 0.6), 0 0 2px rgba(255, 200, 61, 0.4); }
+  50% { box-shadow: 0 0 14px rgba(255, 200, 61, 0.95), 0 0 6px rgba(255, 170, 0, 0.7); }
+}
+@keyframes jasaTwinkle {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(1.25); }
+}
+
 /* row highlight on hover for quick scan */
 .data-table tbody tr { transition: background 0.1s; }
 .data-table tbody tr.row-emergency { background: #fff5f5; }

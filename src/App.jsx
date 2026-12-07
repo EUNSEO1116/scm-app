@@ -38,6 +38,8 @@ import CnSettlementDashboard from './pages/CnSettlementDashboard';
 import CnSettlementHistory from './pages/CnSettlementHistory';
 import CartonSpec from './pages/CartonSpec';
 import HelpAdmin from './pages/HelpAdmin';
+import JasaSales from './pages/JasaSales';
+import JasaSalesOnboarding from './pages/JasaSalesOnboarding';
 
 // 딥링크(주소창 직접 접속·외부 링크)로 최초 접속하면 홈으로 보냄.
 // 단, 새로고침(reload)·뒤로/앞으로(back_forward)는 현재 페이지 유지.
@@ -96,6 +98,8 @@ function App() {
           <Route path="/supplies" element={<SuppliesList />} />
           <Route path="/supplies/order" element={<SuppliesOrder />} />
           <Route path="/carton-spec" element={<CartonSpec />} />
+          <Route path="/jasa-sales" element={<JasaSales />} />
+          <Route path="/jasa-sales/onboarding" element={<JasaSalesOnboarding />} />
           <Route path="/activity-log" element={<ActivityLog />} />
           <Route path="/cn-settlement/upload" element={<CnSettlementUpload />} />
           <Route path="/cn-settlement/dashboard" element={<CnSettlementDashboard />} />
