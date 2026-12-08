@@ -86,12 +86,15 @@ function Steps({ step }) {
 const PAGE_SIZE = 12;
 
 function OrderFlow({ products, orders, setOrders }) {
+  const [view, setView] = useState('order'); // 'order' | 'myorders'
   const [step, setStep] = useState(1);
   const [qty, setQty] = useState({});
   const [form, setForm] = useState({ name: '', contact: '', address: '' });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [page, setPage] = useState(1);
+  const [addMode, setAddMode] = useState(false); // 방금 주문에 추가 모드
+  const [lastOrder, setLastOrder] = useState(null); // 방금 접수/추가된 주문
 
   const withRemain = computeRemaining(products, orders);
   // 상품명 기준으로 묶어 한 카드에 옵션 나열
@@ -131,29 +134,62 @@ function OrderFlow({ products, orders, setOrders }) {
         return setError(`'${p.productName}${p.optionName ? ' / ' + p.optionName : ''}' 재고가 부족합니다. 잔여 ${remMap[productKey(p)] || 0}개로 수량을 조정하세요.`);
       }
     }
-    const order = {
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      name: form.name.trim(), contact: form.contact.trim(), address: form.address.trim(),
-      items: selected.map(p => ({ productName: p.productName, optionName: p.optionName, qty: qty[productKey(p)], price: Number(p.price || 0) })),
-      subtotal, shippingFee: JASA_SHIPPING_FEE, total, orderDate: kstToday(), paid: false, paidDate: '',
-    };
-    const next = [...fresh, order];
+    let savedOrder = null, next = null;
+    // ➕ 방금 주문에 추가: 같은 주문(id)에 품목 병합 — 같은 상품+옵션은 수량 합산, 택배비는 1회만 유지
+    if (addMode && lastOrder) {
+      const target = fresh.find(o => o.id === lastOrder.id);
+      if (target) {
+        const mergedItems = (target.items || []).map(it => ({ ...it }));
+        for (const p of selected) {
+          const k = productKey(p);
+          const ex = mergedItems.find(it => `${it.productName || ''}||${it.optionName || ''}` === k);
+          if (ex) ex.qty = Number(ex.qty || 0) + (qty[k] || 0);
+          else mergedItems.push({ productName: p.productName, optionName: p.optionName, qty: qty[k], price: Number(p.price || 0) });
+        }
+        const sub = mergedItems.reduce((s, it) => s + Number(it.price || 0) * Number(it.qty || 0), 0);
+        const ship = Number(target.shippingFee || JASA_SHIPPING_FEE);
+        savedOrder = { ...target, items: mergedItems, subtotal: sub, shippingFee: ship, total: sub + ship };
+        next = fresh.map(o => o.id === target.id ? savedOrder : o);
+      }
+    }
+    // 🆕 새로 주문하기(기본): 새 주문 생성
+    if (!savedOrder) {
+      savedOrder = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: form.name.trim(), contact: form.contact.trim(), address: form.address.trim(),
+        items: selected.map(p => ({ productName: p.productName, optionName: p.optionName, qty: qty[productKey(p)], price: Number(p.price || 0) })),
+        subtotal, shippingFee: JASA_SHIPPING_FEE, total, orderDate: kstToday(), paid: false, paidDate: '',
+      };
+      next = [...fresh, savedOrder];
+    }
     const ok = await saveJasaOrders(next);
     setSubmitting(false);
     if (!ok) return setError('주문 저장에 실패했습니다. 다시 시도하세요.');
-    setOrders(next); setStep(3);
+    setOrders(next); setLastOrder(savedOrder); setAddMode(false); setStep(3);
   };
 
+  if (view === 'myorders') {
+    return <MyOrders products={products} orders={orders} setOrders={setOrders} onBack={() => setView('order')} />;
+  }
+
   if (step === 3) {
+    const doneTotal = lastOrder ? Number(lastOrder.total || 0) : total;
     return (
       <div className="jasa-page">
         <div className="jasa-panel" style={{ textAlign: 'center', paddingTop: 40, paddingBottom: 40 }}>
           <div style={{ fontSize: 52, marginBottom: 12 }}>🎉</div>
           <h1 style={{ fontSize: 22, fontWeight: 900, color: '#111827', marginBottom: 10 }}>주문이 접수되었어요</h1>
-          <p style={{ color: '#374151', fontSize: 15 }}>총 결제 예정 금액 <b style={{ color: '#dc2626', fontSize: 18 }}>{won(total)}원</b> (택배비 포함)</p>
+          <p style={{ color: '#374151', fontSize: 15 }}>총 결제 예정 금액 <b style={{ color: '#dc2626', fontSize: 18 }}>{won(doneTotal)}원</b> (택배비 포함)</p>
           <p style={{ color: '#6b7280', fontSize: 13, marginTop: 6 }}>판매 기간 종료 후 입금요청 안내를 확인해주세요.</p>
-          <button className="btn btn-outline" style={{ marginTop: 20 }}
-            onClick={() => { setStep(1); setQty({}); setForm({ name: '', contact: '', address: '' }); }}>추가 주문하기</button>
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', marginTop: 22 }}>
+            <button className="jasa-cta" style={{ padding: '11px 22px' }}
+              onClick={() => { setAddMode(true); setQty({}); setError(''); setPage(1); setStep(1); }}>➕ 방금 주문에 추가</button>
+            <button className="btn btn-outline"
+              onClick={() => { setAddMode(false); setLastOrder(null); setQty({}); setForm({ name: '', contact: '', address: '' }); setError(''); setPage(1); setStep(1); }}>🆕 새로 주문하기</button>
+          </div>
+          <p style={{ color: '#9ca3af', fontSize: 12, marginTop: 14, lineHeight: 1.6 }}>
+            <b style={{ color: '#6b7280' }}>방금 주문에 추가</b>하면 같은 주문으로 묶여 택배비가 한 번만 부과돼요.
+          </p>
         </div>
       </div>
     );
@@ -164,8 +200,18 @@ function OrderFlow({ products, orders, setOrders }) {
       <div className="jasa-hero">
         <h1>✨ 자사판매</h1>
         <p>원하는 상품을 담고 주문해보세요</p>
+        <button onClick={() => setView('myorders')}
+          style={{ marginTop: 12, background: '#eef2ff', color: '#4f46e5', border: '1px solid #c7d2fe', padding: '8px 18px', borderRadius: 999, fontSize: 13, fontWeight: 800, cursor: 'pointer' }}>
+          🧾 내 주문 조회·수정
+        </button>
       </div>
       <Steps step={step} />
+
+      {addMode && (
+        <div className="jasa-alert" style={{ background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe', textAlign: 'center' }}>
+          ➕ <b>{form.name || '방금'}</b> 님의 주문에 품목을 <b>추가</b>합니다. 택배비는 추가로 부과되지 않아요.
+        </div>
+      )}
 
       {error && <div className="jasa-alert err">{error}</div>}
 
@@ -269,6 +315,196 @@ function OrderFlow({ products, orders, setOrders }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ===== 내 주문 조회·수정 (판매기간 중) =====
+function MyOrders({ products, orders, setOrders, onBack }) {
+  const [lookup, setLookup] = useState({ name: '', contact: '' });
+  const [searched, setSearched] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const n = lookup.name.trim();
+  const c = normContact(lookup.contact);
+  const mine = (orders || []).filter(o => (o.name || '').trim() === n && normContact(o.contact) === c);
+
+  const search = async () => {
+    setMsg('');
+    if (!n || !c) { setMsg('이름과 연락처를 모두 입력하세요.'); return; }
+    setLoading(true);
+    const fresh = await getJasaOrders(); // 최신 주문으로 갱신 (관리자 변경분 반영)
+    setLoading(false);
+    setOrders(fresh);
+    setSearched(true);
+  };
+
+  return (
+    <div className="jasa-page">
+      <div className="jasa-hero">
+        <h1>🧾 내 주문 조회·수정</h1>
+        <p>이름·연락처로 주문을 조회한 뒤, 품목 수량을 바꾸거나 추가·삭제할 수 있어요. (판매 기간에만 가능)</p>
+        <button onClick={onBack}
+          style={{ marginTop: 12, background: '#f3f4f6', color: '#374151', border: '1px solid #e5e7eb', padding: '8px 18px', borderRadius: 999, fontSize: 13, fontWeight: 800, cursor: 'pointer' }}>
+          ← 주문 화면으로
+        </button>
+      </div>
+
+      <div className="jasa-panel" style={{ maxWidth: 760, marginBottom: 20 }}>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+          <input placeholder="이름" value={lookup.name} onChange={(e) => setLookup({ ...lookup, name: e.target.value })}
+            style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
+          <input placeholder="연락처" value={lookup.contact} onChange={(e) => setLookup({ ...lookup, contact: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && search()}
+            style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
+          <button className="jasa-cta" style={{ padding: '11px 26px' }} onClick={search} disabled={loading}>{loading ? '조회 중...' : '조회'}</button>
+        </div>
+      </div>
+
+      {msg && <div className="jasa-alert err">{msg}</div>}
+      {searched && mine.length === 0 && <div style={{ textAlign: 'center', color: '#b0b0c3', padding: 20 }}>해당 이름·연락처의 주문을 찾을 수 없습니다.</div>}
+
+      {searched && mine.map(o => (
+        <OrderEditCard key={o.id} order={o} products={products} allOrders={orders} setOrders={setOrders} />
+      ))}
+    </div>
+  );
+}
+
+function OrderEditCard({ order, products, allOrders, setOrders }) {
+  const [draft, setDraft] = useState(() => (order.items || []).map(it => ({ ...it })));
+  const [picker, setPicker] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [ok, setOk] = useState('');
+
+  const dkey = (it) => `${it.productName || ''}||${it.optionName || ''}`;
+  // 이 주문을 제외한 잔여 = 이 주문이 가질 수 있는 최대 수량(capacity)
+  const others = (allOrders || []).filter(o => o.id !== order.id);
+  const cap = {};
+  computeRemaining(products, others).forEach(p => { cap[productKey(p)] = p.remaining; });
+  const draftKeys = new Set(draft.map(dkey));
+  const addable = (products || []).filter(p => (cap[productKey(p)] || 0) > 0 && !draftKeys.has(productKey(p)));
+
+  const draftSub = draft.reduce((s, it) => s + Number(it.price || 0) * Number(it.qty || 0), 0);
+  const ship = Number(order.shippingFee || JASA_SHIPPING_FEE);
+  const draftTotal = draft.length > 0 ? draftSub + ship : 0;
+
+  const setQ = (i, v) => {
+    setErr(''); setOk('');
+    setDraft(d => d.map((it, idx) => {
+      if (idx !== i) return it;
+      const max = cap[dkey(it)] || 0;
+      return { ...it, qty: Math.max(0, Math.min(Number(v) || 0, max)) };
+    }));
+  };
+  const removeRow = (i) => { setErr(''); setOk(''); setDraft(d => d.filter((_, idx) => idx !== i)); };
+  const addRow = (p) => {
+    setErr(''); setOk('');
+    setDraft(d => d.some(it => dkey(it) === productKey(p)) ? d : [...d, { productName: p.productName, optionName: p.optionName, qty: 1, price: Number(p.price || 0) }]);
+    setPicker(false);
+  };
+
+  const save = async () => {
+    setErr(''); setOk('');
+    const clean = draft.filter(it => Number(it.qty || 0) > 0);
+    for (const it of clean) {
+      const max = cap[dkey(it)] || 0;
+      if (Number(it.qty) > max) { setErr(`'${it.productName}${it.optionName ? ' / ' + it.optionName : ''}' 재고 초과 (최대 ${max}개)`); return; }
+    }
+    if (clean.length === 0) {
+      if (!window.confirm('품목이 모두 비었습니다. 이 주문을 삭제할까요?')) return;
+    }
+    setBusy(true);
+    const fresh = await getJasaOrders();
+    let next;
+    if (clean.length === 0) {
+      next = fresh.filter(o => o.id !== order.id);
+    } else {
+      const sub = clean.reduce((s, it) => s + Number(it.price || 0) * Number(it.qty || 0), 0);
+      const updated = { ...order, items: clean, subtotal: sub, shippingFee: ship, total: sub + ship };
+      next = fresh.map(o => o.id === order.id ? updated : o);
+    }
+    const okSave = await saveJasaOrders(next);
+    setBusy(false);
+    if (!okSave) { setErr('저장에 실패했습니다. 다시 시도하세요.'); return; }
+    setOrders(next);
+    setOk(clean.length === 0 ? '주문이 삭제되었습니다.' : '수정이 저장되었습니다.');
+  };
+
+  const deleteWhole = async () => {
+    if (!window.confirm('이 주문 전체를 삭제할까요? 삭제하면 수량이 판매 가능 재고로 복구됩니다.')) return;
+    setErr(''); setOk('');
+    setBusy(true);
+    const fresh = await getJasaOrders();
+    const next = fresh.filter(o => o.id !== order.id);
+    const okSave = await saveJasaOrders(next);
+    setBusy(false);
+    if (!okSave) { setErr('삭제에 실패했습니다. 다시 시도하세요.'); return; }
+    setOrders(next);
+    setOk('주문이 삭제되었습니다.');
+  };
+
+  if (ok) {
+    return (
+      <div className="jasa-panel" style={{ maxWidth: 760, marginBottom: 16, textAlign: 'center' }}>
+        <div style={{ color: '#15803d', fontWeight: 800, fontSize: 15, background: '#dcfce7', padding: '10px 20px', borderRadius: 10, display: 'inline-block' }}>✓ {ok}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="jasa-panel" style={{ maxWidth: 760, marginBottom: 16 }}>
+      <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 12, fontWeight: 600, letterSpacing: '0.3px' }}>주문일 {order.orderDate}{order.paid ? ' · 입금완료' : ''}</div>
+      {err && <div className="jasa-alert err">{err}</div>}
+
+      <div className="jasa-recap">
+        {draft.length === 0 && <div style={{ textAlign: 'center', color: '#b0b0c3', padding: 12 }}>품목이 없습니다. 아래에서 상품을 추가하거나 주문을 삭제하세요.</div>}
+        {draft.map((it, i) => {
+          const max = cap[dkey(it)] || 0;
+          return (
+            <div key={i} style={{ padding: '12px 0', borderBottom: i < draft.length - 1 ? '1px solid #eef0f4' : 'none' }}>
+              <div style={{ color: '#111827', fontWeight: 700, fontSize: 15, whiteSpace: 'nowrap', textAlign: 'left', marginBottom: 10 }}>
+                {it.productName}{it.optionName ? ` · ${it.optionName}` : ''}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div className="jasa-stepper">
+                  <button onClick={() => setQ(i, it.qty - 1)} disabled={it.qty <= 0}>−</button>
+                  <input type="number" min={0} max={max} value={it.qty || ''} placeholder="0" onChange={(e) => setQ(i, e.target.value)} />
+                  <button onClick={() => setQ(i, it.qty + 1)} disabled={it.qty >= max}>+</button>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <span style={{ fontWeight: 800, color: '#374151', whiteSpace: 'nowrap' }}>{won(Number(it.price) * it.qty)}원</span>
+                  <button onClick={() => removeRow(i)} title="품목 삭제"
+                    style={{ border: 'none', background: '#fee2e2', color: '#dc2626', width: 30, height: 30, borderRadius: 8, cursor: 'pointer', fontWeight: 900, flexShrink: 0, fontSize: 16 }}>×</button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        <div className="jasa-recap-total" style={{ marginTop: 6 }}><span>합계</span><span>{won(draftTotal)}원 {draft.length > 0 && <span style={{ fontSize: 12, fontWeight: 500, color: '#6b7280' }}>(택배비 {won(ship)}원 포함)</span>}</span></div>
+      </div>
+
+      {picker ? (
+        <div style={{ marginTop: 12, border: '1px solid #e5e7eb', borderRadius: 12, padding: 10, maxHeight: 220, overflowY: 'auto' }}>
+          {addable.length === 0 ? <div style={{ textAlign: 'center', color: '#b0b0c3', padding: 10, fontSize: 13 }}>추가할 수 있는 상품이 없습니다.</div>
+            : addable.map((p, i) => (
+              <button key={i} onClick={() => addRow(p)}
+                style={{ display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '9px 10px', border: 'none', borderBottom: i < addable.length - 1 ? '1px solid #f1f1f5' : 'none', background: 'transparent', cursor: 'pointer', textAlign: 'left' }}>
+                <span style={{ fontWeight: 600, color: '#111827' }}>{p.productName}{p.optionName ? ` · ${p.optionName}` : ''}</span>
+                <span style={{ color: '#6b7280', fontSize: 13 }}>{won(p.price)}원 · 잔여 {cap[productKey(p)] || 0}개</span>
+              </button>
+            ))}
+          <button className="btn btn-outline" style={{ marginTop: 8, width: '100%' }} onClick={() => setPicker(false)}>닫기</button>
+        </div>
+      ) : (
+        <button className="btn btn-outline" style={{ marginTop: 12, width: '100%' }} onClick={() => setPicker(true)}>+ 품목 추가</button>
+      )}
+
+      <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 16 }}>
+        <button className="btn btn-outline" style={{ color: '#dc2626', borderColor: '#fecaca' }} onClick={deleteWhole} disabled={busy}>주문 전체 삭제</button>
+        <button className="jasa-cta" onClick={save} disabled={busy}>{busy ? '저장 중...' : '수정 저장'}</button>
+      </div>
     </div>
   );
 }
