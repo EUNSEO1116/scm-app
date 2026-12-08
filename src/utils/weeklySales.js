@@ -119,6 +119,25 @@ export function inStockDailySeries(optionId, data, corrections = null) {
   return out; // [최신 재고일 … 오래된]
 }
 
+// optionId가 최근 days일(기본 14) 내에 품절(쿠팡재고 0)난 적이 있는지.
+//   입고신청 2트랙 분기용: true면 '품절 경험'(실판매로 추정), false면 '무품절'(시트 예상판매주 역산).
+//   판매 스냅샷에 미등장이면 false(품절 경험으로 보지 않음).
+export function hadRecentStockout(optionId, data, days = 14) {
+  const { itemsByKey, stockByKey, availKeys, appeared } = data;
+  if (!optionId || !appeared.has(optionId) || !availKeys.length) return false;
+  const lastKey = availKeys[availKeys.length - 1];
+  const anchor = new Date(+lastKey.slice(0, 4), +lastKey.slice(4, 6) - 1, +lastKey.slice(6, 8));
+  const cutoff = new Date(anchor);
+  cutoff.setDate(cutoff.getDate() - (days - 1));
+  for (const k of availKeys) {
+    const d = new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6, 8));
+    if (d < cutoff) continue;
+    if (!itemsByKey[k].has(optionId)) continue;             // 그날 스냅샷에 미등장
+    if ((stockByKey[k]?.get(optionId) || 0) <= 0) return true; // 품절일(재고0) 발견
+  }
+  return false;
+}
+
 // optionId의 '최근 N주 정규화 주간판매 평균'. 데이터 없으면 0.
 export function avgWeeklySales(optionId, data, buckets, { weeks = 4, corrections = null } = {}) {
   const series = normalizedWeeklySeries(optionId, data, buckets, corrections);

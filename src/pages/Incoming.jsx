@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import XLSX_STYLE from 'xlsx-js-style';
 import { dbStoreGet } from '../utils/dbApi';
 import { findBestMatch, buildCandidates } from '../utils/fuzzyMatch';
-import { loadDailySales, makeRecentWindows, avgWeeklySales } from '../utils/weeklySales';
+import { loadDailySales, makeRecentWindows, avgWeeklySales, hadRecentStockout } from '../utils/weeklySales';
 
 const SHEET_ID = '1NXhW_gG0b-gXuVqrhbY9ErWi8uO_7pXIy-NTo4FbE1I';
 const CSV_BARCODE = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('쿠팡바코드')}`;
@@ -18,6 +18,7 @@ const COLOR_GRAY = 'FFF2F2F2';       // 박스히어로
 const TARGET_WEEKS = 6;
 const SALES_LOAD_DAYS = 42;   // 실판매 로딩 기간(6주) — 최근 4주 버킷 + 캐리 여유
 const SALES_AVG_WEEKS = 4;    // 주간판매 = 최근 4주 정규화 평균
+const STOCKOUT_LOOKBACK_DAYS = 14; // 2트랙 분기: 최근 14일 내 품절 이력 판별
 const CORRECTIONS_STORE = 'order_recommend_corrections'; // 대량구매 보정(발주추천과 공유, 읽기 전용)
 
 function parseCsvRow(line) {
@@ -148,9 +149,10 @@ export default function Incoming() {
       setVocNames(newVocNames);
 
       // 재고계산기: barcode(col2) → { stock, incoming, ipgo, weeklySales }
-      // col1=옵션id, col6=쿠팡재고, col7=그로스입고예정, col8=입고
-      // 주간판매량: 시트 예상판매주(col21) 역산 대신, 업로드된 실판매(soldout_analysis)에서
-      //   품절일 제외 정규화 최근 4주 평균으로 직접 산출(발주추천과 동일 기준).
+      // col1=옵션id, col6=쿠팡재고, col7=그로스입고예정, col8=입고, col21=쿠팡재고+입고예정 예상 판매 주
+      // 주간판매량 2트랙:
+      //  · 최근 14일 품절(재고0)난 적 있음 → 실판매(soldout_analysis) 품절일 제외 정규화 4주평균(발주추천과 동일 기준)
+      //  · 무품절 → 시트 예상판매주(col21) 역산(이전 방식). 예상주 공백(저속재고)이면 0 → 전량 박스히어로.
       const stockMap = {};
       const newNameToSkuMap = {};
       if (calcRes.ok) {
@@ -169,11 +171,17 @@ export default function Incoming() {
           const coupangStock = safeNum(cols[6]);      // 쿠팡재고
           const incoming = safeNum(cols[7]);           // 그로스 입고예정
           const ipgo = safeNum(cols[8]);               // 입고
+          const weeksCI = safeNum(cols[21]);           // 쿠팡재고+입고예정 예상 판매 주(시트)
           const stockAll = coupangStock + incoming + ipgo;
-          // 실판매 기반 주간판매량(품절일 제외 정규화 4주 평균). 데이터 없으면 0 → 전량 박스히어로.
-          const weeklySales = salesData
-            ? avgWeeklySales(optionId, salesData, salesBuckets, { weeks: SALES_AVG_WEEKS, corrections })
-            : 0;
+          // 2트랙 주간판매량:
+          //  · 최근 14일 품절난 적 있음 → 실판매 정규화 4주평균(품절일 제외) — 못 판 날에 수요 안 깎임
+          //  · 무품절 → 시트 예상판매주 역산(stockAll/예상주). 예상주 공백이면 0 → 전량 박스히어로.
+          const stockedOut = salesData
+            ? hadRecentStockout(optionId, salesData, STOCKOUT_LOOKBACK_DAYS)
+            : false;
+          const weeklySales = stockedOut
+            ? (salesData ? avgWeeklySales(optionId, salesData, salesBuckets, { weeks: SALES_AVG_WEEKS, corrections }) : 0)
+            : (weeksCI > 0 ? stockAll / weeksCI : 0);
           stockMap[barcode] = {
             coupangStock,
             incoming,
