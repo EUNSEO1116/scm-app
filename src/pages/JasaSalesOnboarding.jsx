@@ -373,6 +373,17 @@ export default function JasaSalesOnboarding() {
     else notify('error', '삭제에 실패했습니다. 다시 시도하세요.');
   };
 
+  // 입금 상태 토글 (미완료↔완료). 완료→미완료 되돌릴 땐 확인
+  const handleTogglePaid = async (o) => {
+    const next = !o.paid;
+    if (!next && !window.confirm(`'${o.name}' 님 주문을 미입금으로 되돌릴까요?\n입금미완료 집계에 다시 포함됩니다.`)) return;
+    const fresh = await getJasaOrders();
+    const updated = fresh.map(x => x.id === o.id ? { ...x, paid: next, paidDate: next ? kstToday() : '' } : x);
+    const ok = await saveJasaOrders(updated);
+    if (ok) { setOrders(updated); notify('success', next ? '입금완료 처리했습니다.' : '미입금으로 되돌렸습니다.'); }
+    else notify('error', '처리에 실패했습니다. 다시 시도하세요.');
+  };
+
   const shipUnit = jasaShippingUnit(cfg.shippingUnit);
 
   // 박스 수 변경 → 그 주문의 택배비·총합계 재계산·저장
@@ -631,7 +642,17 @@ export default function JasaSalesOnboarding() {
                         })()}
                       </td>
                       <td style={{ fontWeight: 600 }}>{won(o.total)}</td>
-                      <td style={{ color: o.paid ? '#1e8e3e' : '#d32f2f', fontWeight: 600 }}>{o.paid ? '완료' : '미완료'}</td>
+                      <td>
+                        {o.paid ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+                            <span style={{ color: '#1e8e3e', fontWeight: 700, fontSize: 12 }}>✓ 완료{o.paidDate ? ` (${o.paidDate})` : ''}</span>
+                            <button className="btn btn-sm btn-outline" style={{ fontSize: 11, padding: '2px 8px', color: '#5f6368' }}
+                              onClick={() => handleTogglePaid(o)}>미입금 되돌리기</button>
+                          </div>
+                        ) : (
+                          <button className="btn btn-sm btn-primary" onClick={() => handleTogglePaid(o)}>입금완료 처리</button>
+                        )}
+                      </td>
                       <td>
                         <button className="btn btn-sm btn-outline" style={{ color: '#d32f2f', borderColor: '#f3c0c0' }}
                           onClick={() => handleDeleteOrder(o)}>삭제</button>
