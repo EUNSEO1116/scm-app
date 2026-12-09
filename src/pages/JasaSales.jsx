@@ -289,29 +289,35 @@ function OrderFlow({ products, orders, setOrders }) {
       )}
 
       {step === 2 && (
-        <div className="jasa-panel">
-          <div className="jasa-recap">
+        <div className="jasa-panel" style={{ maxWidth: 900 }}>
+          <div className="jasa-table">
+            <div className="jasa-trow jasa-table-head">
+              <span className="jt-name">상품명</span><span className="jt-opt">옵션</span><span className="jt-qty">수량</span><span className="jt-price">금액</span>
+            </div>
             {selected.map((p, i) => (
-              <div key={i} className="jasa-recap-row">
-                <span>{p.productName}{p.optionName ? ` · ${p.optionName}` : ''} × {qty[productKey(p)]}</span>
-                <span style={{ fontWeight: 700 }}>{won(Number(p.price) * qty[productKey(p)])}원</span>
+              <div key={i} className="jasa-trow">
+                <span className="jt-name">{p.productName}</span>
+                <span className="jt-opt">{p.optionName || '-'}</span>
+                <span className="jt-qty">{qty[productKey(p)]}</span>
+                <span className="jt-price">{won(Number(p.price) * qty[productKey(p)])}원</span>
               </div>
             ))}
-            <div className="jasa-recap-row" style={{ color: '#6b7280', marginTop: 4 }}>
-              <span>상품 소계 + 택배비</span>
-              <span>{won(subtotal)}원 + {won(JASA_SHIPPING_FEE)}원</span>
+            <div className="jasa-table-total">
+              <span>합계</span>
+              <span>{won(total)}원 <small>(상품 {won(subtotal)}원 + 택배비 {won(JASA_SHIPPING_FEE)}원)</small></span>
             </div>
-            <div className="jasa-recap-total"><span>합계</span><span>{won(total)}원</span></div>
           </div>
-          {[['name', '지원자명', '이름을 입력하세요'], ['contact', '연락처', "'-' 없이 입력"], ['address', '주소', '배송받을 주소']].map(([k, label, ph]) => (
-            <div key={k} className="jasa-field">
-              <label>{label}</label>
-              <input type="text" placeholder={ph} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+          <div style={{ maxWidth: 520, margin: '0 auto' }}>
+            {[['name', '지원자명', '이름을 입력하세요'], ['contact', '연락처', "'-' 없이 입력"], ['address', '주소', '배송받을 주소']].map(([k, label, ph]) => (
+              <div key={k} className="jasa-field">
+                <label>{label}</label>
+                <input type="text" placeholder={ph} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+              </div>
+            ))}
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 20 }}>
+              <button className="btn btn-outline" onClick={() => setStep(1)} disabled={submitting}>이전</button>
+              <button className="jasa-cta" onClick={submit} disabled={submitting}>{submitting ? '접수 중...' : '주문 접수'}</button>
             </div>
-          ))}
-          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 20 }}>
-            <button className="btn btn-outline" onClick={() => setStep(1)} disabled={submitting}>이전</button>
-            <button className="jasa-cta" onClick={submit} disabled={submitting}>{submitting ? '접수 중...' : '주문 접수'}</button>
           </div>
         </div>
       )}
@@ -351,15 +357,22 @@ function MyOrders({ products, orders, setOrders, onBack }) {
         </button>
       </div>
 
-      <div className="jasa-panel" style={{ maxWidth: 760, marginBottom: 20 }}>
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-          <input placeholder="이름" value={lookup.name} onChange={(e) => setLookup({ ...lookup, name: e.target.value })}
-            style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
-          <input placeholder="연락처" value={lookup.contact} onChange={(e) => setLookup({ ...lookup, contact: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && search()}
-            style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
-          <button className="jasa-cta" style={{ padding: '11px 26px' }} onClick={search} disabled={loading}>{loading ? '조회 중...' : '조회'}</button>
+      {searched ? (
+        <div className="jasa-lookup-bar">
+          <span className="who">👤 {lookup.name.trim()}<span className="sep">·</span>{lookup.contact.trim()}</span>
+          <button onClick={() => { setSearched(false); setMsg(''); }}>다시 조회</button>
         </div>
-      </div>
+      ) : (
+        <div className="jasa-panel" style={{ maxWidth: 900, marginBottom: 20 }}>
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', maxWidth: 520, margin: '0 auto' }}>
+            <input placeholder="이름" value={lookup.name} onChange={(e) => setLookup({ ...lookup, name: e.target.value })}
+              style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
+            <input placeholder="연락처" value={lookup.contact} onChange={(e) => setLookup({ ...lookup, contact: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && search()}
+              style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
+            <button className="jasa-cta" style={{ padding: '11px 26px' }} onClick={search} disabled={loading}>{loading ? '조회 중...' : '조회'}</button>
+          </div>
+        </div>
+      )}
 
       {msg && <div className="jasa-alert err">{msg}</div>}
       {searched && mine.length === 0 && <div style={{ textAlign: 'center', color: '#b0b0c3', padding: 20 }}>해당 이름·연락처의 주문을 찾을 수 없습니다.</div>}
@@ -447,14 +460,14 @@ function OrderEditCard({ order, products, allOrders, setOrders }) {
 
   if (ok) {
     return (
-      <div className="jasa-panel" style={{ maxWidth: 760, marginBottom: 16, textAlign: 'center' }}>
+      <div className="jasa-panel" style={{ maxWidth: 900, marginBottom: 16, textAlign: 'center' }}>
         <div style={{ color: '#15803d', fontWeight: 800, fontSize: 15, background: '#dcfce7', padding: '10px 20px', borderRadius: 10, display: 'inline-block' }}>✓ {ok}</div>
       </div>
     );
   }
 
   return (
-    <div className="jasa-panel" style={{ maxWidth: 760, marginBottom: 16 }}>
+    <div className="jasa-panel" style={{ maxWidth: 900, marginBottom: 16 }}>
       <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 12, fontWeight: 600, letterSpacing: '0.3px' }}>주문일 {order.orderDate}{order.paid ? ' · 입금완료' : ''}</div>
       {err && <div className="jasa-alert err">{err}</div>}
 
@@ -463,22 +476,19 @@ function OrderEditCard({ order, products, allOrders, setOrders }) {
         {draft.map((it, i) => {
           const max = cap[dkey(it)] || 0;
           return (
-            <div key={i} style={{ padding: '12px 0', borderBottom: i < draft.length - 1 ? '1px solid #eef0f4' : 'none' }}>
-              <div style={{ color: '#111827', fontWeight: 700, fontSize: 15, whiteSpace: 'nowrap', textAlign: 'left', marginBottom: 10 }}>
-                {it.productName}{it.optionName ? ` · ${it.optionName}` : ''}
+            <div key={i} style={{ padding: '10px 0', borderBottom: i < draft.length - 1 ? '1px solid #eef0f4' : 'none', display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ flex: 1, minWidth: 0, textAlign: 'left', lineHeight: 1.35 }}>
+                <span style={{ color: '#111827', fontWeight: 700, fontSize: 13, wordBreak: 'break-word' }}>{it.productName}</span>
+                {it.optionName ? <span style={{ color: '#9ca3af', fontWeight: 500, fontSize: 12, marginLeft: 6, wordBreak: 'break-word' }}>{it.optionName}</span> : null}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <div className="jasa-stepper">
-                  <button onClick={() => setQ(i, it.qty - 1)} disabled={it.qty <= 0}>−</button>
-                  <input type="number" min={0} max={max} value={it.qty || ''} placeholder="0" onChange={(e) => setQ(i, e.target.value)} />
-                  <button onClick={() => setQ(i, it.qty + 1)} disabled={it.qty >= max}>+</button>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span style={{ fontWeight: 800, color: '#374151', whiteSpace: 'nowrap' }}>{won(Number(it.price) * it.qty)}원</span>
-                  <button onClick={() => removeRow(i)} title="품목 삭제"
-                    style={{ border: 'none', background: '#fee2e2', color: '#dc2626', width: 30, height: 30, borderRadius: 8, cursor: 'pointer', fontWeight: 900, flexShrink: 0, fontSize: 16 }}>×</button>
-                </div>
+              <div className="jasa-stepper sm" style={{ flexShrink: 0 }}>
+                <button onClick={() => setQ(i, it.qty - 1)} disabled={it.qty <= 0}>−</button>
+                <input type="number" min={0} max={max} value={it.qty || ''} placeholder="0" onChange={(e) => setQ(i, e.target.value)} />
+                <button onClick={() => setQ(i, it.qty + 1)} disabled={it.qty >= max}>+</button>
               </div>
+              <span style={{ fontWeight: 800, color: '#374151', fontSize: 13, whiteSpace: 'nowrap', minWidth: 58, textAlign: 'right', flexShrink: 0 }}>{won(Number(it.price) * it.qty)}원</span>
+              <button onClick={() => removeRow(i)} title="품목 삭제"
+                style={{ border: 'none', background: '#fee2e2', color: '#dc2626', width: 24, height: 24, borderRadius: 7, cursor: 'pointer', fontWeight: 900, flexShrink: 0, fontSize: 14, lineHeight: 1 }}>×</button>
             </div>
           );
         })}
@@ -542,32 +552,44 @@ function PaymentRequest({ orders, setOrders }) {
         <p>판매 기간이 종료되었습니다. 이름·연락처로 주문을 조회한 뒤, 입금 완료 시 버튼을 눌러주세요.</p>
       </div>
 
-      <div className="jasa-panel" style={{ maxWidth: 520, marginBottom: 20 }}>
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-          <input className="jasa-lookup" placeholder="이름" value={lookup.name} onChange={(e) => setLookup({ ...lookup, name: e.target.value })}
-            style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
-          <input placeholder="연락처" value={lookup.contact} onChange={(e) => setLookup({ ...lookup, contact: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && search()}
-            style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
-          <button className="jasa-cta" style={{ padding: '11px 26px' }} onClick={search}>조회</button>
+      {found === null ? (
+        <div className="jasa-panel" style={{ maxWidth: 900, marginBottom: 20 }}>
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', maxWidth: 520, margin: '0 auto' }}>
+            <input className="jasa-lookup" placeholder="이름" value={lookup.name} onChange={(e) => setLookup({ ...lookup, name: e.target.value })}
+              style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
+            <input placeholder="연락처" value={lookup.contact} onChange={(e) => setLookup({ ...lookup, contact: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && search()}
+              style={{ padding: '11px 14px', border: '1px solid #e0e0ea', borderRadius: 12, fontSize: 15, textAlign: 'center' }} />
+            <button className="jasa-cta" style={{ padding: '11px 26px' }} onClick={search}>조회</button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="jasa-lookup-bar">
+          <span className="who">👤 {lookup.name.trim()}<span className="sep">·</span>{lookup.contact.trim()}</span>
+          <button onClick={() => { setFound(null); setMsg(''); }}>다시 조회</button>
+        </div>
+      )}
 
       {msg && <div className="jasa-alert err">{msg}</div>}
       {found && found.length === 0 && <div style={{ textAlign: 'center', color: '#b0b0c3', padding: 20 }}>해당 이름·연락처의 주문을 찾을 수 없습니다.</div>}
 
       {found && found.length > 0 && found.map(o => (
-        <div key={o.id} className="jasa-panel" style={{ maxWidth: 560, marginBottom: 16 }}>
+        <div key={o.id} className="jasa-panel" style={{ maxWidth: 900, marginBottom: 16 }}>
           <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 12, fontWeight: 600, letterSpacing: '0.3px', textTransform: 'uppercase' }}>주문일 {o.orderDate}</div>
-          <div className="jasa-recap">
+          <div className="jasa-table">
+            <div className="jasa-trow jasa-table-head">
+              <span className="jt-name">상품명</span><span className="jt-opt">옵션</span><span className="jt-qty">수량</span><span className="jt-price">금액</span>
+            </div>
             {(o.items || []).map((it, k) => (
-              <div key={k} className="jasa-recap-row">
-                <span style={{ color: '#111827', fontWeight: 600 }}>{it.productName}{it.optionName ? ` · ${it.optionName}` : ''} × {it.qty}</span>
-                <span style={{ fontWeight: 700, color: '#374151' }}>{won(Number(it.price) * it.qty)}원</span>
+              <div key={k} className="jasa-trow">
+                <span className="jt-name">{it.productName}</span>
+                <span className="jt-opt">{it.optionName || '-'}</span>
+                <span className="jt-qty">{it.qty}</span>
+                <span className="jt-price">{won(Number(it.price) * it.qty)}원</span>
               </div>
             ))}
-            <div className="jasa-recap-total">
+            <div className="jasa-table-total">
               <span>합계</span>
-              <span>{won(o.total)}원 <span style={{ fontSize: 12, fontWeight: 500, color: '#6b7280' }}>(택배비 {won(o.shippingFee)}원 포함)</span></span>
+              <span>{won(o.total)}원 <small>(택배비 {won(o.shippingFee)}원 포함)</small></span>
             </div>
           </div>
           <div style={{ marginTop: 18, textAlign: 'center' }}>

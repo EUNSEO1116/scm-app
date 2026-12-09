@@ -598,7 +598,7 @@ body {
   color: #6b7280;
   font-size: 14px;
   line-height: 1.6;
-  max-width: 480px;
+  max-width: 760px;
   margin: 0 auto;
 }
 
@@ -881,6 +881,10 @@ body {
   -moz-appearance: textfield;
   background: #fff;
 }
+/* 소형 스테퍼 (조회·수정 한 줄 품목) */
+.jasa-stepper.sm { border-radius: 8px; border-width: 1px; }
+.jasa-stepper.sm button { width: 26px; height: 26px; font-size: 15px; }
+.jasa-stepper.sm input { width: 32px; height: 26px; font-size: 13px; font-weight: 800; border-left-width: 1px; border-right-width: 1px; }
 .jasa-stepper input::-webkit-outer-spin-button,
 .jasa-stepper input::-webkit-inner-spin-button {
   -webkit-appearance: none;
@@ -1011,6 +1015,86 @@ body {
   align-items: baseline;
 }
 
+/* ===== Order item table (상품명·옵션·수량·금액 분리) ===== */
+.jasa-table {
+  border: 2px solid #e5e7eb;
+  border-radius: 12px;
+  overflow: hidden;
+  margin-bottom: 20px;
+  background: #fff;
+}
+.jasa-trow {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto 44px 100px;
+  column-gap: 16px;
+  align-items: start;
+  padding: 12px 18px;
+}
+.jasa-trow + .jasa-trow { border-top: 1px solid #f1f2f5; }
+.jasa-table-head {
+  background: #f8fafc;
+  border-bottom: 2px solid #eef0f4;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.jasa-table-head .jt-name,
+.jasa-table-head .jt-opt,
+.jasa-table-head .jt-qty,
+.jasa-table-head .jt-price {
+  font-size: 11px;
+  font-weight: 800;
+  color: #9ca3af;
+  letter-spacing: 0.4px;
+}
+.jt-name { font-size: 14px; font-weight: 700; color: #111827; line-height: 1.45; word-break: break-word; }
+.jt-opt  { font-size: 13px; font-weight: 500; color: #6b7280; line-height: 1.45; word-break: break-word; }
+.jt-qty  { font-size: 14px; font-weight: 600; color: #374151; text-align: center; }
+.jt-price{ font-size: 14px; font-weight: 800; color: #111827; text-align: right; white-space: nowrap; }
+.jasa-table-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 14px 16px;
+  border-top: 2px solid #eef0f4;
+  background: #f8fafc;
+  font-size: 17px;
+  font-weight: 900;
+  color: #111827;
+}
+.jasa-table-total small { font-size: 12px; font-weight: 500; color: #6b7280; }
+
+/* 얇은 조회 요약 바 (조회 성공 후 입력 카드 대체) */
+.jasa-lookup-bar {
+  max-width: 900px;
+  margin: 0 auto 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  background: #fff;
+  border: 2px solid #e5e7eb;
+  border-radius: 999px;
+  padding: 8px 10px 8px 22px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+}
+.jasa-lookup-bar .who { font-size: 14px; font-weight: 700; color: #374151; }
+.jasa-lookup-bar .who .sep { color: #d1d5db; margin: 0 9px; }
+.jasa-lookup-bar button {
+  border: 1px solid #e5e7eb;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 8px 18px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s;
+}
+.jasa-lookup-bar button:hover { background: #e5e7eb; }
+
 /* Alert */
 .jasa-alert {
   max-width: 620px;
@@ -1042,6 +1126,13 @@ body {
   .jasa-summary-text { font-size: 13px; width: 100%; text-align: center; }
   .jasa-cta { width: 100%; text-align: center; padding: 13px 20px; }
   .jasa-panel { padding: 20px 16px; }
+  .jasa-table-head { display: none; }
+  .jasa-trow { grid-template-columns: 1fr auto; column-gap: 12px; row-gap: 2px; padding: 12px 14px; }
+  .jt-name  { grid-column: 1; grid-row: 1; white-space: normal; word-break: break-word; }
+  .jt-opt   { grid-column: 1; grid-row: 2; white-space: normal; word-break: break-word; }
+  .jt-qty   { grid-column: 2; grid-row: 1; text-align: right; align-self: center; }
+  .jt-qty::before { content: '×'; color: #9ca3af; margin-right: 1px; font-weight: 600; }
+  .jt-price { grid-column: 2; grid-row: 2; align-self: center; }
   .jasa-steps { gap: 0; }
   .jasa-step { font-size: 12px; }
   .jasa-step .dot { width: 24px; height: 24px; font-size: 11px; }
