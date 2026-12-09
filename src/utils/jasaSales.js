@@ -108,7 +108,7 @@ export async function getCurrentVersion() {
 }
 
 // 새 회차 시작 → 새 id 생성, 현재 회차로 지정
-export async function startNewVersion({ label, startDate, orderEndDate, settleEndDate, enabled } = {}) {
+export async function startNewVersion({ label, startDate, orderEndDate, settleEndDate, enabled, shippingUnit } = {}) {
   const versions = await getJasaVersions();
   const id = versions.length ? Math.max(...versions.map(v => v.id)) + 1 : 1;
   const v = {
@@ -118,6 +118,7 @@ export async function startNewVersion({ label, startDate, orderEndDate, settleEn
     orderEndDate: orderEndDate || '',
     settleEndDate: settleEndDate || '',
     enabled: enabled !== false,
+    shippingUnit: jasaShippingUnit(shippingUnit),
     createdAt: kstToday(),
   };
   await saveJasaVersions([...versions, v]);
@@ -128,7 +129,7 @@ export async function startNewVersion({ label, startDate, orderEndDate, settleEn
 // ===== 온보딩 설정 (현재 회차 기준) =====
 export async function getJasaOnboarding() {
   const v = await getCurrentVersion();
-  if (!v) return { id: null, label: '', startDate: '', orderEndDate: '', endDate: '', settleEndDate: '', enabled: false };
+  if (!v) return { id: null, label: '', startDate: '', orderEndDate: '', endDate: '', settleEndDate: '', enabled: false, shippingUnit: JASA_SHIPPING_FEE };
   return {
     id: v.id,
     label: v.label || '',
@@ -137,6 +138,7 @@ export async function getJasaOnboarding() {
     endDate: v.orderEndDate || '', // 레거시 호환 별칭
     settleEndDate: v.settleEndDate || '',
     enabled: !!v.enabled,
+    shippingUnit: jasaShippingUnit(v.shippingUnit),
   };
 }
 
@@ -153,6 +155,7 @@ export async function saveJasaOnboarding(cfg) {
       orderEndDate,
       settleEndDate: cfg.settleEndDate || '',
       enabled: !!cfg.enabled,
+      shippingUnit: jasaShippingUnit(cfg.shippingUnit),
       createdAt: kstToday(),
     };
     await saveJasaVersions([v]);
@@ -166,8 +169,22 @@ export async function saveJasaOnboarding(cfg) {
     orderEndDate,
     settleEndDate: cfg.settleEndDate || '',
     enabled: !!cfg.enabled,
+    shippingUnit: cfg.shippingUnit !== undefined ? jasaShippingUnit(cfg.shippingUnit) : jasaShippingUnit(v.shippingUnit),
   } : v);
   return saveJasaVersions(next);
+}
+
+// 현재 회차의 박스당 택배비 단가만 변경 → 그 회차 전체 주문 재계산·저장
+export async function saveJasaShippingUnit(unit) {
+  const curId = await resolveCurrentId();
+  if (curId == null) return false;
+  const u = jasaShippingUnit(unit);
+  const versions = await getJasaVersions();
+  await saveJasaVersions(versions.map(v => v.id === curId ? { ...v, shippingUnit: u } : v));
+  const orders = await getJasaOrders(curId);
+  const recomputed = orders.map(o => recalcOrder(o, undefined, u));
+  await saveJasaOrders(recomputed, curId);
+  return true;
 }
 
 // 오늘이 주문 접수 기간이면 true
@@ -303,7 +320,36 @@ export async function clearJasaImages(id) {
   return true;
 }
 
-export const JASA_SHIPPING_FEE = 2200;
+export const JASA_SHIPPING_FEE = 2200; // 박스 1개당 기본 택배비(회차 미설정 시 폴백 단가)
+
+// 유효한 박스당 단가로 정규화 (0 미만·NaN → 기본 2200)
+export function jasaShippingUnit(unit) {
+  const n = Number(unit);
+  return Number.isFinite(n) && n >= 0 ? n : JASA_SHIPPING_FEE;
+}
+
+// 주문의 박스 수 (0=직접픽업, 기본 1박스). 기존 주문은 boxCount 없으면 저장된 택배비÷단가로 역산.
+export function jasaBoxCount(o) {
+  if (o && o.boxCount != null) return Math.max(0, Number(o.boxCount) || 0);
+  const unit = jasaShippingUnit(o && o.boxFee);
+  const fee = Number(o && o.shippingFee);
+  if (Number.isFinite(fee) && fee > 0 && unit > 0) return Math.max(1, Math.round(fee / unit));
+  return 1;
+}
+
+// 박스 수 × 단가 → 택배비
+export function jasaShipping(boxCount, unit) {
+  return Math.max(0, Number(boxCount) || 0) * jasaShippingUnit(unit);
+}
+
+// 주문의 소계·택배비·총합계를 items + boxCount + 단가 기준으로 재계산
+export function recalcOrder(o, boxCount, unit) {
+  const subtotal = (o.items || []).reduce((s, it) => s + Number(it.price || 0) * Number(it.qty || 0), 0);
+  const bc = boxCount != null ? Math.max(0, Number(boxCount) || 0) : jasaBoxCount(o);
+  const boxFee = unit != null ? jasaShippingUnit(unit) : jasaShippingUnit(o && o.boxFee);
+  const shippingFee = bc * boxFee;
+  return { ...o, boxCount: bc, boxFee, subtotal, shippingFee, total: subtotal + shippingFee };
+}
 
 // 상품 식별 키 (바코드 없음 → 상품명+옵션명)
 export const productKey = (p) => `${p.productName || ''}||${p.optionName || ''}`;

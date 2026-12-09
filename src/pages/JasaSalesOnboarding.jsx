@@ -4,7 +4,8 @@ import * as XLSX from 'xlsx';
 import {
   getJasaOnboarding, saveJasaOnboarding, kstToday, getJasaPhase,
   getJasaProducts, saveJasaProducts,
-  getJasaOrders, saveJasaOrders, computeRemaining, JASA_SHIPPING_FEE,
+  getJasaOrders, saveJasaOrders, computeRemaining,
+  jasaBoxCount, jasaShippingUnit, recalcOrder, saveJasaShippingUnit,
   getAllJasaImages, saveJasaImage, deleteJasaImage,
   getJasaVersions, getCurrentVersionId, setCurrentVersionId, startNewVersion,
 } from '../utils/jasaSales';
@@ -120,6 +121,7 @@ export default function JasaSalesOnboarding() {
   const [uploading, setUploading] = useState(false);
   const [images, setImages] = useState({}); // { [상품명]: dataURL }
   const [imgBusy, setImgBusy] = useState(null); // 업로드 중인 상품명
+  const [shipUnitInput, setShipUnitInput] = useState(''); // 박스당 택배비 단가 입력
   const fileRef = useRef(null);
 
   useEffect(() => {
@@ -130,7 +132,8 @@ export default function JasaSalesOnboarding() {
       const [c, p, o, imgs] = await Promise.all([getJasaOnboarding(), getJasaProducts(), getJasaOrders(), getAllJasaImages()]);
       if (!alive) return;
       setVersions(vers); setCurrentId(curId);
-      setCfg(c); setProducts(p); setOrders(o); setImages(imgs); setLoading(false);
+      setCfg(c); setProducts(p); setOrders(o); setImages(imgs);
+      setShipUnitInput(String(jasaShippingUnit(c.shippingUnit))); setLoading(false);
     })();
     return () => { alive = false; };
   }, []);
@@ -139,6 +142,7 @@ export default function JasaSalesOnboarding() {
   const reloadVersionData = async () => {
     const [c, p, o, imgs] = await Promise.all([getJasaOnboarding(), getJasaProducts(), getJasaOrders(), getAllJasaImages()]);
     setCfg(c); setProducts(p); setOrders(o); setImages(imgs);
+    setShipUnitInput(String(jasaShippingUnit(c.shippingUnit)));
   };
 
   const handleSwitchVersion = async (id) => {
@@ -285,12 +289,13 @@ export default function JasaSalesOnboarding() {
     sumAoa.push(['', '', '', '', '합계', perVersion.reduce((s, x) => s + x.ord.length, 0), gTotal, gPaid, gTotal - gPaid]);
 
     // 2) 통합상세 시트 — 전 회차 주문(옵션 1줄당 1행, 지원자 정보는 첫 행에만)
-    const detAoa = [['회차', '라벨', '자사구매일', '지원자명', '연락처', '주소', '상품명', '옵션명', '구매갯수', '상품소계', '택배비', '총합계', '입금여부', '입금일']];
+    const detAoa = [['회차', '라벨', '자사구매일', '지원자명', '연락처', '주소', '상품명', '옵션명', '구매갯수', '상품소계', '박스수', '택배비', '총합계', '입금여부', '입금일']];
     for (const { v, ord } of perVersion) {
       for (const o of ord) {
         const items = o.items || [];
+        const bc = jasaBoxCount(o);
         if (items.length === 0) {
-          detAoa.push([v.id, v.label || '', o.orderDate || '', o.name || '', o.contact || '', o.address || '', '', '', '', Number(o.subtotal || 0), Number(o.shippingFee || 0), Number(o.total || 0), o.paid ? '완료' : '미완료', o.paidDate || '']);
+          detAoa.push([v.id, v.label || '', o.orderDate || '', o.name || '', o.contact || '', o.address || '', '', '', '', Number(o.subtotal || 0), bc, Number(o.shippingFee || 0), Number(o.total || 0), o.paid ? '완료' : '미완료', o.paidDate || '']);
           continue;
         }
         items.forEach((it, idx) => {
@@ -299,7 +304,7 @@ export default function JasaSalesOnboarding() {
             idx === 0 ? (o.orderDate || '') : '', idx === 0 ? (o.name || '') : '',
             idx === 0 ? (o.contact || '') : '', idx === 0 ? (o.address || '') : '',
             it.productName || '', it.optionName || '', Number(it.qty || 0),
-            idx === 0 ? Number(o.subtotal || 0) : '', idx === 0 ? Number(o.shippingFee || 0) : '',
+            idx === 0 ? Number(o.subtotal || 0) : '', idx === 0 ? bc : '', idx === 0 ? Number(o.shippingFee || 0) : '',
             idx === 0 ? Number(o.total || 0) : '', idx === 0 ? (o.paid ? '완료' : '미완료') : '', idx === 0 ? (o.paidDate || '') : '',
           ]);
         });
@@ -311,7 +316,7 @@ export default function JasaSalesOnboarding() {
     ws1['!cols'] = [{ wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 9 }, { wch: 13 }, { wch: 13 }, { wch: 13 }];
     XLSX.utils.book_append_sheet(wb, ws1, '요약');
     const ws2 = XLSX.utils.aoa_to_sheet(detAoa);
-    ws2['!cols'] = [{ wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 36 }, { wch: 28 }, { wch: 14 }, { wch: 8 }, { wch: 11 }, { wch: 9 }, { wch: 11 }, { wch: 8 }, { wch: 12 }];
+    ws2['!cols'] = [{ wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 36 }, { wch: 28 }, { wch: 14 }, { wch: 8 }, { wch: 11 }, { wch: 7 }, { wch: 9 }, { wch: 11 }, { wch: 8 }, { wch: 12 }];
     XLSX.utils.book_append_sheet(wb, ws2, '통합상세');
     XLSX.writeFile(wb, `자사판매_연간기록_${today}.xlsx`);
   };
@@ -321,7 +326,9 @@ export default function JasaSalesOnboarding() {
     const header = ['받는분성명', '받는분전화번호', '받는분주소(전체, 분할)', '고객주문번호', '품목명', '배송메세지1', '박스수량'];
     const aoa = [header];
     for (const o of orders) {
-      aoa.push([o.name || '', o.contact || '', o.address || '', '', '에이피데이', '', 1]);
+      const bc = jasaBoxCount(o);
+      if (bc <= 0) continue; // 직접 픽업(0박스)은 송장 제외
+      aoa.push([o.name || '', o.contact || '', o.address || '', '', '에이피데이', '', bc]);
     }
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
@@ -364,6 +371,33 @@ export default function JasaSalesOnboarding() {
     const ok = await saveJasaOrders(next);
     if (ok) { setOrders(next); notify('success', '구매내역을 삭제했습니다.'); }
     else notify('error', '삭제에 실패했습니다. 다시 시도하세요.');
+  };
+
+  const shipUnit = jasaShippingUnit(cfg.shippingUnit);
+
+  // 박스 수 변경 → 그 주문의 택배비·총합계 재계산·저장
+  const handleBoxChange = async (o, nextBox) => {
+    const bc = Math.max(0, Number(nextBox) || 0);
+    if (bc === jasaBoxCount(o)) return;
+    const fresh = await getJasaOrders();
+    const next = fresh.map(x => x.id === o.id ? recalcOrder(x, bc, shipUnit) : x);
+    const ok = await saveJasaOrders(next);
+    if (ok) setOrders(next);
+    else notify('error', '박스 수 저장에 실패했습니다. 다시 시도하세요.');
+  };
+
+  // 박스당 택배비 단가 변경 → 현재 회차 전체 주문 재계산
+  const handleApplyShippingUnit = async () => {
+    setMessage(null);
+    const u = Number(shipUnitInput);
+    if (!Number.isFinite(u) || u < 0) return notify('error', '택배비 단가를 0 이상 숫자로 입력하세요.');
+    if (u === shipUnit) return notify('error', '현재 단가와 동일합니다.');
+    if (!window.confirm(`박스당 택배비를 ${won(u)}원으로 변경하고,\n현재 회차 모든 주문(${orders.length}건)의 택배비·총합계를 재계산합니다.\n(입금완료 건 포함) 계속할까요?`)) return;
+    const ok = await saveJasaShippingUnit(u);
+    if (!ok) return notify('error', '변경에 실패했습니다. 다시 시도하세요.');
+    const [c, o] = await Promise.all([getJasaOnboarding(), getJasaOrders()]);
+    setCfg(c); setOrders(o); setShipUnitInput(String(jasaShippingUnit(c.shippingUnit)));
+    notify('success', `박스당 택배비를 ${won(u)}원으로 변경하고 전체 재계산했습니다.`);
   };
 
   const paidCount = orders.filter(o => o.paid).length;
@@ -542,8 +576,21 @@ export default function JasaSalesOnboarding() {
               <Link to="/jasa-sales/unpaid" className="btn btn-sm btn-outline">입금미완료 집계</Link>
             </div>
           </div>
-          <div style={{ padding: '8px 16px', textAlign: 'center', fontSize: 13, color: '#5f6368' }}>
-            택배비 주문당 {won(JASA_SHIPPING_FEE)}원 · 총 매출 {won(totalAmount)}원
+          <div style={{ padding: '10px 16px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 16, flexWrap: 'wrap', fontSize: 13, color: '#5f6368' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              박스당 택배비
+              <input type="number" min={0} step={100} value={shipUnitInput}
+                onChange={(e) => setShipUnitInput(e.target.value)}
+                style={{ width: 92, padding: '4px 8px', border: '1px solid #dadce0', borderRadius: 6, fontSize: 13, fontWeight: 700, textAlign: 'right' }} />
+              원
+              <button className="btn btn-sm btn-outline" onClick={handleApplyShippingUnit}
+                disabled={Number(shipUnitInput) === shipUnit}>적용</button>
+            </span>
+            <span style={{ color: '#9aa0a6' }}>|</span>
+            <span>총 매출 <b style={{ color: '#3c4043' }}>{won(totalAmount)}원</b></span>
+          </div>
+          <div style={{ padding: '0 16px 8px', textAlign: 'center', fontSize: 12, color: '#9aa0a6' }}>
+            박스 수를 바꾸면 택배비 = 단가 × 박스수로 자동 계산됩니다. 직접 픽업은 0박스(택배비 0원).
           </div>
           {orders.length === 0 ? (
             <div style={{ padding: 40, textAlign: 'center', color: '#5f6368' }}>아직 주문이 없습니다.</div>
@@ -566,7 +613,23 @@ export default function JasaSalesOnboarding() {
                         ))}
                       </td>
                       <td>{won(o.subtotal)}</td>
-                      <td>{won(o.shippingFee)}</td>
+                      <td>
+                        {(() => {
+                          const bc = jasaBoxCount(o);
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                <button onClick={() => handleBoxChange(o, bc - 1)} disabled={bc <= 0}
+                                  style={{ width: 22, height: 22, borderRadius: 5, border: '1px solid #dadce0', background: '#fff', cursor: bc <= 0 ? 'default' : 'pointer', fontWeight: 900, lineHeight: 1, color: '#5f6368' }}>−</button>
+                                <span style={{ minWidth: 42, fontWeight: 700, fontSize: 12, color: bc === 0 ? '#1a73e8' : '#3c4043' }}>{bc === 0 ? '직접픽업' : `${bc}박스`}</span>
+                                <button onClick={() => handleBoxChange(o, bc + 1)}
+                                  style={{ width: 22, height: 22, borderRadius: 5, border: '1px solid #dadce0', background: '#fff', cursor: 'pointer', fontWeight: 900, lineHeight: 1, color: '#5f6368' }}>+</button>
+                              </div>
+                              <span style={{ fontSize: 12 }}>{won(o.shippingFee)}원</span>
+                            </div>
+                          );
+                        })()}
+                      </td>
                       <td style={{ fontWeight: 600 }}>{won(o.total)}</td>
                       <td style={{ color: o.paid ? '#1e8e3e' : '#d32f2f', fontWeight: 600 }}>{o.paid ? '완료' : '미완료'}</td>
                       <td>

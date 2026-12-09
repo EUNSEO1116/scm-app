@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import * as XLSX from 'xlsx';
-import { getJasaOrders, saveJasaOrders, kstToday } from '../utils/jasaSales';
+import { getJasaOrders, saveJasaOrders, kstToday, jasaBoxCount } from '../utils/jasaSales';
 
 const won = (n) => Number(n || 0).toLocaleString('ko-KR');
 
@@ -25,10 +25,10 @@ export default function JasaSalesUnpaid() {
   };
 
   const downloadUnpaid = () => {
-    const aoa = [['구매일', '지원자명', '연락처', '주소', '구매상품', '소계', '택배비', '총합계']];
+    const aoa = [['구매일', '지원자명', '연락처', '주소', '구매상품', '소계', '박스수', '택배비', '총합계']];
     for (const o of unpaid) {
       const items = (o.items || []).map(it => `${it.productName}${it.optionName ? '(' + it.optionName + ')' : ''}×${it.qty}`).join(', ');
-      aoa.push([o.orderDate || '', o.name || '', o.contact || '', o.address || '', items, Number(o.subtotal || 0), Number(o.shippingFee || 0), Number(o.total || 0)]);
+      aoa.push([o.orderDate || '', o.name || '', o.contact || '', o.address || '', items, Number(o.subtotal || 0), jasaBoxCount(o), Number(o.shippingFee || 0), Number(o.total || 0)]);
     }
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();

@@ -3,10 +3,19 @@ import { useNavigate } from 'react-router-dom';
 import {
   getJasaOnboarding, getJasaPhase, kstToday,
   getJasaProducts, getJasaOrders, saveJasaOrders,
-  computeRemaining, productKey, JASA_SHIPPING_FEE, getAllJasaImages,
+  computeRemaining, productKey, getAllJasaImages,
+  jasaBoxCount, jasaShipping, jasaShippingUnit, recalcOrder,
 } from '../utils/jasaSales';
 
 const won = (n) => Number(n || 0).toLocaleString('ko-KR');
+
+// 주문의 택배비 안내 문구 (박스수·단가 반영, 직접픽업은 택배비 없음)
+const boxNote = (o) => {
+  const bc = jasaBoxCount(o);
+  if (bc === 0) return '직접 픽업 · 택배비 없음';
+  const unit = jasaShippingUnit(o.boxFee);
+  return `택배비 ${won(o.shippingFee)}원 포함 · ${won(unit)}원 × ${bc}박스`;
+};
 const normContact = (s) => String(s || '').replace(/[^0-9]/g, '');
 
 function RemainBadge({ n }) {
@@ -45,6 +54,7 @@ export default function JasaSales() {
   const [phase, setPhase] = useState('loading');
   const [products, setProducts] = useState([]);
   const [orders, setOrders] = useState([]);
+  const [shipUnit, setShipUnit] = useState(2200);
 
   useEffect(() => {
     let alive = true;
@@ -53,7 +63,7 @@ export default function JasaSales() {
       const ph = getJasaPhase(cfg);
       // 업로드한 이미지를 상품명 기준으로 병합 (엑셀 URL보다 업로드 이미지 우선)
       const merged = (p || []).map(x => ({ ...x, image: imgs[x.productName] || x.image || '' }));
-      setProducts(merged); setOrders(o); setPhase(ph);
+      setProducts(merged); setOrders(o); setPhase(ph); setShipUnit(jasaShippingUnit(cfg.shippingUnit));
       if (ph === 'closed') navigate('/', { replace: true });
     });
     return () => { alive = false; };
@@ -63,7 +73,7 @@ export default function JasaSales() {
     return <div style={{ padding: 60, textAlign: 'center', color: '#8b8ba7' }}>불러오는 중...</div>;
   }
   if (phase === 'payment') return <PaymentRequest orders={orders} setOrders={setOrders} />;
-  return <OrderFlow products={products} orders={orders} setOrders={setOrders} />;
+  return <OrderFlow products={products} orders={orders} setOrders={setOrders} shipUnit={shipUnit} />;
 }
 
 function Steps({ step }) {
@@ -85,7 +95,7 @@ function Steps({ step }) {
 // ===== 주문 플로우 (판매기간 중) =====
 const PAGE_SIZE = 12;
 
-function OrderFlow({ products, orders, setOrders }) {
+function OrderFlow({ products, orders, setOrders, shipUnit = 2200 }) {
   const [view, setView] = useState('order'); // 'order' | 'myorders'
   const [step, setStep] = useState(1);
   const [qty, setQty] = useState({});
@@ -104,7 +114,7 @@ function OrderFlow({ products, orders, setOrders }) {
   const pageGroups = groups.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE);
   const selected = withRemain.filter(p => (qty[productKey(p)] || 0) > 0);
   const subtotal = selected.reduce((s, p) => s + Number(p.price || 0) * (qty[productKey(p)] || 0), 0);
-  const total = selected.length > 0 ? subtotal + JASA_SHIPPING_FEE : 0;
+  const total = selected.length > 0 ? subtotal + shipUnit : 0;
   const totalQty = selected.reduce((s, p) => s + (qty[productKey(p)] || 0), 0);
 
   const setQ = (p, v) => {
@@ -146,9 +156,8 @@ function OrderFlow({ products, orders, setOrders }) {
           if (ex) ex.qty = Number(ex.qty || 0) + (qty[k] || 0);
           else mergedItems.push({ productName: p.productName, optionName: p.optionName, qty: qty[k], price: Number(p.price || 0) });
         }
-        const sub = mergedItems.reduce((s, it) => s + Number(it.price || 0) * Number(it.qty || 0), 0);
-        const ship = Number(target.shippingFee || JASA_SHIPPING_FEE);
-        savedOrder = { ...target, items: mergedItems, subtotal: sub, shippingFee: ship, total: sub + ship };
+        // 택배비는 기존 박스수·단가를 그대로 유지 (추가로 부과하지 않음)
+        savedOrder = recalcOrder({ ...target, items: mergedItems });
         next = fresh.map(o => o.id === target.id ? savedOrder : o);
       }
     }
@@ -158,7 +167,7 @@ function OrderFlow({ products, orders, setOrders }) {
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         name: form.name.trim(), contact: form.contact.trim(), address: form.address.trim(),
         items: selected.map(p => ({ productName: p.productName, optionName: p.optionName, qty: qty[productKey(p)], price: Number(p.price || 0) })),
-        subtotal, shippingFee: JASA_SHIPPING_FEE, total, orderDate: kstToday(), paid: false, paidDate: '',
+        boxCount: 1, boxFee: shipUnit, subtotal, shippingFee: shipUnit, total, orderDate: kstToday(), paid: false, paidDate: '',
       };
       next = [...fresh, savedOrder];
     }
@@ -304,7 +313,7 @@ function OrderFlow({ products, orders, setOrders }) {
             ))}
             <div className="jasa-table-total">
               <span>합계</span>
-              <span>{won(total)}원 <small>(상품 {won(subtotal)}원 + 택배비 {won(JASA_SHIPPING_FEE)}원)</small></span>
+              <span>{won(total)}원 <small>(상품 {won(subtotal)}원 + 택배비 {won(shipUnit)}원 · 1박스)</small></span>
             </div>
           </div>
           <div style={{ maxWidth: 520, margin: '0 auto' }}>
@@ -400,7 +409,7 @@ function OrderEditCard({ order, products, allOrders, setOrders }) {
   const addable = (products || []).filter(p => (cap[productKey(p)] || 0) > 0 && !draftKeys.has(productKey(p)));
 
   const draftSub = draft.reduce((s, it) => s + Number(it.price || 0) * Number(it.qty || 0), 0);
-  const ship = Number(order.shippingFee || JASA_SHIPPING_FEE);
+  const ship = Number(order.shippingFee != null ? order.shippingFee : jasaShipping(jasaBoxCount(order), order.boxFee));
   const draftTotal = draft.length > 0 ? draftSub + ship : 0;
 
   const setQ = (i, v) => {
@@ -492,7 +501,7 @@ function OrderEditCard({ order, products, allOrders, setOrders }) {
             </div>
           );
         })}
-        <div className="jasa-recap-total" style={{ marginTop: 6 }}><span>합계</span><span>{won(draftTotal)}원 {draft.length > 0 && <span style={{ fontSize: 12, fontWeight: 500, color: '#6b7280' }}>(택배비 {won(ship)}원 포함)</span>}</span></div>
+        <div className="jasa-recap-total" style={{ marginTop: 6 }}><span>합계</span><span>{won(draftTotal)}원 {draft.length > 0 && <span style={{ fontSize: 12, fontWeight: 500, color: '#6b7280' }}>({boxNote(order)})</span>}</span></div>
       </div>
 
       {picker ? (
@@ -589,7 +598,7 @@ function PaymentRequest({ orders, setOrders }) {
             ))}
             <div className="jasa-table-total">
               <span>합계</span>
-              <span>{won(o.total)}원 <small>(택배비 {won(o.shippingFee)}원 포함)</small></span>
+              <span>{won(o.total)}원 <small>({boxNote(o)})</small></span>
             </div>
           </div>
           <div style={{ marginTop: 18, textAlign: 'center' }}>
