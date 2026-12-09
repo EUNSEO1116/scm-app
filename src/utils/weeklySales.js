@@ -6,6 +6,8 @@ import { dbStoreGet } from './dbApi';
 
 const STORE_PREFIX = 'soldout_analysis_';   // 일별 실판매 스냅샷 store (items[].salesQty / coupangStock)
 const MIN_WEEK_INSTOCK_DAYS = 3;            // 한 주 재고일이 이보다 적으면 정규화 안 함(반짝판매 뻥튀기 방지)
+const HOLT_ALPHA = 0.3;                     // Holt 레벨 평활 계수 (발주추천과 동일)
+const HOLT_BETA = 0.1;                      // Holt 트렌드 평활 계수 (발주추천과 동일)
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -144,4 +146,36 @@ export function avgWeeklySales(optionId, data, buckets, { weeks = 4, corrections
   if (!series.length) return 0;
   const recent = series.slice(-weeks);
   return recent.reduce((a, b) => a + b, 0) / recent.length;
+}
+
+// optionId의 'Holt 선형(레벨+추세) 지수평활 주간판매'. 최근 추세(하락/상승)를 반영.
+//   발주추천(OrderRecommend.jsx)의 holtCumForecast와 동일한 계수(α=0.3, β=0.1)로 판매기준을 통일한다.
+//   L = α·실제 + (1-α)(전L+전T), T = β(L-전L) + (1-β)·전T, 향후 horizon주 예측 L+k·T(음수컷)의 주당 평균을 반환.
+//   추세가 음(최근 급감)이면 단순평균보다 낮게, 양(상승)이면 높게 나온다.
+//   정규화 주간이 2개 미만이면 추세 추정 불가 → 단순평균(avgWeeklySales)으로 폴백.
+export function holtWeeklySales(optionId, data, buckets, { weeks = 4, horizon = 4, corrections = null } = {}) {
+  const series = normalizedWeeklySeries(optionId, data, buckets, corrections);
+  if (!series.length) return 0;
+  if (series.length < 2) {
+    const recent = series.slice(-weeks);
+    return recent.reduce((a, b) => a + b, 0) / recent.length;
+  }
+  let L = series[0];
+  let T = 0; // 초기 추세 0 — 런치 램프/노이즈로 인한 추세 폭주 방지
+  for (let t = 1; t < series.length; t++) {
+    const prevL = L;
+    L = HOLT_ALPHA * series[t] + (1 - HOLT_ALPHA) * (L + T);
+    T = HOLT_BETA * (L - prevL) + (1 - HOLT_BETA) * T;
+  }
+  let sum = 0;
+  for (let k = 1; k <= horizon; k++) sum += Math.max(0, L + k * T);
+  return sum / horizon; // 주당 평균 예측(추세 반영)
+}
+
+// optionId의 '가장 최근 주' 정규화 주간판매(시계열 마지막). 데이터 없으면 0.
+//   커버리지 가드용: 현재고 ÷ 최근주간판매 ≥ N주면 과재고로 보고 추가입고를 막는다.
+export function recentWeeklySales(optionId, data, buckets, { corrections = null } = {}) {
+  const series = normalizedWeeklySeries(optionId, data, buckets, corrections);
+  if (!series.length) return 0;
+  return series[series.length - 1];
 }
