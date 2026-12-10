@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import XLSX_STYLE from 'xlsx-js-style';
 import { dbStoreGet } from '../utils/dbApi';
 import { findBestMatch, buildCandidates } from '../utils/fuzzyMatch';
-import { loadDailySales, makeRecentWindows, holtWeeklySales, recentWeeklySales, hadRecentStockout } from '../utils/weeklySales';
+import { loadDailySales, makeRecentWindows, holtWeeklySales, recentWeeklySales, hadRecentStockout, recentStockoutRatio } from '../utils/weeklySales';
 
 const SHEET_ID = '1NXhW_gG0b-gXuVqrhbY9ErWi8uO_7pXIy-NTo4FbE1I';
 const CSV_BARCODE = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('쿠팡바코드')}`;
@@ -19,7 +19,8 @@ const TARGET_WEEKS = 6;
 const SALES_LOAD_DAYS = 42;   // 실판매 로딩 기간(6주) — 최근 4주 버킷 + 캐리 여유
 const SALES_AVG_WEEKS = 4;    // 주간판매 = 최근 4주 정규화(Holt 추세보정)
 const STOCKOUT_LOOKBACK_DAYS = 14; // 2트랙 분기: 최근 14일 내 품절 이력 판별
-const COVERAGE_GUARD_WEEKS = 6; // 커버리지 가드: 현재고÷최근주간판매 ≥ 6주면 과재고 → 쿠팡 추가입고 0
+const COVERAGE_GUARD_WEEKS = 6; // 커버리지 가드: 현재고÷주간판매 ≥ 6주면 과재고 → 쿠팡 추가입고 0
+const STOCKOUT_PENALTY_K = 1; // 품절 리스크 보정 강도: 수요 ×(1 − K·품절일비율). 1=품절비율만큼 완전 하향
 const CORRECTIONS_STORE = 'order_recommend_corrections'; // 대량구매 보정(발주추천과 공유, 읽기 전용)
 
 function parseCsvRow(line) {
@@ -175,25 +176,34 @@ export default function Incoming() {
           const weeksCI = safeNum(cols[21]);           // 쿠팡재고+입고예정 예상 판매 주(시트)
           const stockAll = coupangStock + incoming + ipgo;
           // 2트랙 주간판매량:
-          //  · 최근 14일 품절난 적 있음 → 실판매 Holt 추세보정 주간판매(품절일 제외) — 최근 급감/급등을 반영
+          //  · 최근 14일 품절난 적 있음 → 실판매 기반 '품절 리스크 보정' 주간판매
+          //      수요 = min(Holt 추세보정, 최신주 실측) × (1 − K·품절일비율)
+          //      - min(): Holt가 과거 스파이크에 끌려 못 따라간 '최근 하락'을 최신주 실측으로 잡는다.
+          //      - ×(1−K·비율): 품절 풀린 날 몰린 반짝수요 뻥튀기 + 랭킹 하락에 따른 향후 손상 위험을 하향 반영.
+          //    과재고(최근 판매 대비 재고 과다) 상품은 이 보정으로 가드가 정상 발동해 쿠팡 0이 된다.
           //  · 무품절 → 시트 예상판매주 역산(stockAll/예상주). 예상주 공백이면 0 → 전량 박스히어로.
           const stockedOut = salesData
             ? hadRecentStockout(optionId, salesData, STOCKOUT_LOOKBACK_DAYS)
             : false;
-          const weeklySales = stockedOut
-            ? (salesData ? holtWeeklySales(optionId, salesData, salesBuckets, { weeks: SALES_AVG_WEEKS, corrections }) : 0)
-            : (weeksCI > 0 ? stockAll / weeksCI : 0);
-          // 커버리지 가드용 '가장 최근 주' 실판매(두 트랙 공통) — 과재고(최근 급감) 판정에 사용
-          const recentWeekly = salesData
-            ? recentWeeklySales(optionId, salesData, salesBuckets, { corrections })
-            : 0;
+          let weeklySales;
+          let guardWeekly; // 커버리지 가드 분모(현재고 ÷ guardWeekly ≥ 6주면 과재고)
+          if (stockedOut && salesData) {
+            const holt = holtWeeklySales(optionId, salesData, salesBuckets, { weeks: SALES_AVG_WEEKS, corrections });
+            const recent = recentWeeklySales(optionId, salesData, salesBuckets, { corrections });
+            const soRatio = recentStockoutRatio(optionId, salesData, STOCKOUT_LOOKBACK_DAYS);
+            weeklySales = Math.max(0, Math.min(holt, recent) * (1 - STOCKOUT_PENALTY_K * soRatio));
+            guardWeekly = weeklySales; // 가드도 보정 수요로 판정(캐리포워드로 부풀려진 최신주가 가드를 무력화하던 문제 해결)
+          } else {
+            weeklySales = weeksCI > 0 ? stockAll / weeksCI : 0;
+            guardWeekly = salesData ? recentWeeklySales(optionId, salesData, salesBuckets, { corrections }) : 0;
+          }
           stockMap[barcode] = {
             coupangStock,
             incoming,
             ipgo,
             stockAll,
             weeklySales,
-            recentWeekly,
+            recentWeekly: guardWeekly,
           };
         }
       }
@@ -236,8 +246,8 @@ export default function Incoming() {
             continue;
           }
 
-          // 커버리지 가드: 현재고가 '최근 주' 실판매 기준 6주 이상이면 과재고 → 쿠팡 추가입고 0.
-          //  (월평균이 높아도 최근 판매가 현저히 낮으면 과재고라는 원칙. 최근주 판매가 있을 때만 적용)
+          // 커버리지 가드: 현재고가 주간판매 기준 6주 이상이면 과재고 → 쿠팡 추가입고 0.
+          //  (품절트랙은 보정 수요, 무품절트랙은 최신주 실판매로 판정. 판매가 있을 때만 적용)
           if (stock.recentWeekly > 0 && stock.stockAll / stock.recentWeekly >= COVERAGE_GUARD_WEEKS) {
             skuDecisionMap[sku] = { center, qty: totalQty, coupangQty: 0, boxheroQty: totalQty };
             continue;

@@ -179,3 +179,26 @@ export function recentWeeklySales(optionId, data, buckets, { corrections = null 
   if (!series.length) return 0;
   return series[series.length - 1];
 }
+
+// optionId의 최근 days일 '품절일 비율' = 품절일 ÷ (품절일 + 재고일). 등장일만 분모, 미등장일 제외.
+//   입고신청 '품절 리스크 보정'용: 비율이 높을수록 (품절 풀린 날 몰린 반짝수요 뻥튀기 + 랭킹 하락에
+//   따른 향후 판매 손상 위험)을 반영해 수요추정을 그만큼 하향한다. 데이터 없으면 0.
+export function recentStockoutRatio(optionId, data, days = 14) {
+  const { itemsByKey, stockByKey, availKeys, appeared } = data;
+  if (!optionId || !appeared.has(optionId) || !availKeys.length) return 0;
+  const lastKey = availKeys[availKeys.length - 1];
+  const anchor = new Date(+lastKey.slice(0, 4), +lastKey.slice(4, 6) - 1, +lastKey.slice(6, 8));
+  const cutoff = new Date(anchor);
+  cutoff.setDate(cutoff.getDate() - (days - 1));
+  let soDays = 0;
+  let inStockDays = 0;
+  for (const k of availKeys) {
+    const d = new Date(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6, 8));
+    if (d < cutoff) continue;
+    if (!itemsByKey[k].has(optionId)) continue;         // 그날 스냅샷에 미등장
+    if ((stockByKey[k]?.get(optionId) || 0) <= 0) soDays++;
+    else inStockDays++;
+  }
+  const total = soDays + inStockDays;
+  return total > 0 ? soDays / total : 0;
+}
