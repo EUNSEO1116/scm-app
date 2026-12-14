@@ -270,6 +270,23 @@ export default function JasaSalesOnboarding() {
     if (ok) { setProducts([]); notify('success', '상품 목록을 비웠습니다.'); }
   };
 
+  // 상품 잔여 엑셀 — 1상품옵션 1행 (판매수량 = 보유재고 − 잔여)
+  const handleDownloadProducts = () => {
+    const header = ['상품명', '옵션명', '보유재고', '판매수량', '잔여', '원가', '판매가', '판매링크'];
+    const aoa = [header];
+    for (const p of withRemain) {
+      const stock = Number(p.stock || 0);
+      const remaining = Number(p.remaining || 0);
+      aoa.push([p.productName || '', p.optionName || '', stock, stock - remaining, remaining, Number(p.cost || 0), Number(p.price || 0), p.link || '']);
+    }
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 34 }, { wch: 16 }, { wch: 9 }, { wch: 9 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 40 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '상품잔여');
+    const verPart = currentVersion ? `_${currentVersion.id}회차${currentVersion.label ? '_' + currentVersion.label : ''}` : '';
+    XLSX.writeFile(wb, `자사판매_상품잔여${verPart}_${today}.xlsx`);
+  };
+
   // 연간 기록 엑셀 — 모든 회차 집계(요약 시트) + 전 회차 주문 상세(통합상세 시트)
   const handleDownloadRecords = async () => {
     setMessage(null);
@@ -534,7 +551,10 @@ export default function JasaSalesOnboarding() {
             <div className="card" style={{ maxWidth: 960, margin: '0 auto' }}>
               <div className="card-header">
                 <h2>상품 목록 ({products.length})</h2>
-                <button className="btn btn-sm btn-outline" onClick={handleClearProducts}>전체 삭제</button>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <button className="btn btn-sm btn-primary" onClick={handleDownloadProducts}>엑셀 다운로드</button>
+                  <button className="btn btn-sm btn-outline" onClick={handleClearProducts}>전체 삭제</button>
+                </div>
               </div>
               <div style={{ padding: '4px 16px 12px', textAlign: 'center', fontSize: 12.5, color: '#5f6368' }}>
                 이미지 칸을 클릭해 파일을 고르거나, 칸을 누른 뒤 <b>Ctrl+V</b>로 붙여넣거나, 이미지를 <b>드래그&드롭</b> 하세요. 같은 상품명은 이미지가 자동으로 동일하게 매칭됩니다.
