@@ -136,6 +136,7 @@ export default function Home() {
   const [exclusions, setExclusions] = useState({}); // 장기재고 수동 집계제외: { [상품명]: { excludedAt } }
   const [exclBusy, setExclBusy] = useState(false); // 제외/복원 처리 중
   const [panelView, setPanelView] = useState('menu'); // menu | calendar | rate | available | longterm
+  const [showRateCard, setShowRateCard] = useState(false); // 월 품절률 카드 표시 토글 (세션 한정, 기본 숨김)
   const [expandedDate, setExpandedDate] = useState(null); // 월 품절률: 펼쳐진 날짜 키
   const [addingDay, setAddingDay] = useState(null); // 메모 추가할 날짜 키
   const [memoText, setMemoText] = useState('');
@@ -722,7 +723,7 @@ export default function Home() {
             onMouseLeave={e => { e.currentTarget.style.background = '#f5f5f5'; }}
           >CSV</button>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: `repeat(${showRateCard ? 3 : 2}, 1fr)`, gap: 12 }}>
           {[
             { key: 'rate', title: '월 품절률', desc: '판매중 품절률 · 일별 추이', accent: '#64748b', bg: '#f1f5f9',
               lines: [dashboardData.soldoutRate !== null ? `${dashboardData.soldoutRate}%` : '—%'] },
@@ -730,7 +731,7 @@ export default function Home() {
               lines: [`${dashboardData.availableCount.toLocaleString()}개`, `${dashboardData.availableCost.toLocaleString()}원`] },
             { key: 'longterm', title: '장기 재고', desc: '30일간 판매없음 · 총 원가', accent: '#ea580c', bg: '#ffe9dc',
               lines: [`${dashboardData.longTermCount.toLocaleString()}개`, `${dashboardData.longTermCost.toLocaleString()}원`] },
-          ].map(card => {
+          ].filter(card => card.key !== 'rate' || showRateCard).map(card => {
             const active = panelView === card.key;
             return (
               <button key={card.key} className="home-dash-btn" onClick={() => setPanelView(card.key)}
@@ -768,6 +769,10 @@ export default function Home() {
                   onClick={() => setPanelView('calendar')}
                   style={{ background: panelView === 'calendar' ? '#344179' : '#fff', color: panelView === 'calendar' ? '#fff' : '#475569', border: `1.5px solid ${panelView === 'calendar' ? '#344179' : '#e2e8f0'}`, borderRadius: 8, padding: '7px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
                 >📅 달력</button>
+                <button
+                  onClick={() => setShowRateCard(v => !v)}
+                  style={{ background: showRateCard ? '#344179' : '#fff', color: showRateCard ? '#fff' : '#475569', border: `1.5px solid ${showRateCard ? '#344179' : '#e2e8f0'}`, borderRadius: 8, padding: '7px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
+                >📊 월 품절률</button>
               </>
             )}
             {panelView === 'rate' && <span style={{ fontSize: 15, fontWeight: 800, color: '#334155' }}>월 품절률 요약</span>}
