@@ -1,13 +1,14 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, Fragment } from 'react';
 import { Link } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import {
   getJasaOnboarding, saveJasaOnboarding, kstToday, getJasaPhase,
   getJasaProducts, saveJasaProducts,
-  getJasaOrders, saveJasaOrders, computeRemaining,
+  getJasaOrders, saveJasaOrders, computeRemaining, productKey,
   jasaBoxCount, jasaShippingUnit, recalcOrder, saveJasaShippingUnit,
   getAllJasaImages, saveJasaImage, deleteJasaImage,
   getJasaVersions, getCurrentVersionId, setCurrentVersionId, startNewVersion,
+  effectiveOrder,
 } from '../utils/jasaSales';
 
 const won = (n) => Number(n || 0).toLocaleString('ko-KR');
@@ -122,6 +123,8 @@ export default function JasaSalesOnboarding() {
   const [images, setImages] = useState({}); // { [상품명]: dataURL }
   const [imgBusy, setImgBusy] = useState(null); // 업로드 중인 상품명
   const [shipUnitInput, setShipUnitInput] = useState(''); // 박스당 택배비 단가 입력
+  const [cancelEdit, setCancelEdit] = useState(null); // 못보냄 편집 중인 주문 id
+  const [cancelDraft, setCancelDraft] = useState({}); // { itemKey: 못보낼 갯수 }
   const fileRef = useRef(null);
 
   useEffect(() => {
@@ -270,17 +273,28 @@ export default function JasaSalesOnboarding() {
     if (ok) { setProducts([]); notify('success', '상품 목록을 비웠습니다.'); }
   };
 
-  // 상품 잔여 엑셀 — 1상품옵션 1행 (판매수량 = 보유재고 − 잔여)
+  // 상품 잔여 엑셀 — 1상품옵션 1행 (판매수량=실제 보낸 수량, 못보냄 별도 열)
+  //   보유재고 = 판매수량(실제보냄) + 못보냄 + 잔여
   const handleDownloadProducts = () => {
-    const header = ['상품명', '옵션명', '보유재고', '판매수량', '잔여', '원가', '판매가', '판매링크'];
+    const canceledByKey = {};
+    for (const o of orders) {
+      for (const c of (o.canceled || [])) {
+        const k = `${c.productName || ''}||${c.optionName || ''}`;
+        canceledByKey[k] = (canceledByKey[k] || 0) + Math.max(0, Number(c.qty || 0));
+      }
+    }
+    const header = ['상품명', '옵션명', '보유재고', '판매수량', '못보냄', '잔여', '원가', '판매가', '판매링크'];
     const aoa = [header];
     for (const p of withRemain) {
       const stock = Number(p.stock || 0);
       const remaining = Number(p.remaining || 0);
-      aoa.push([p.productName || '', p.optionName || '', stock, stock - remaining, remaining, Number(p.cost || 0), Number(p.price || 0), p.link || '']);
+      const ordered = stock - remaining; // 주문된 수량
+      const canceled = Math.min(ordered, canceledByKey[productKey(p)] || 0);
+      const shipped = ordered - canceled; // 실제 보낸 수량
+      aoa.push([p.productName || '', p.optionName || '', stock, shipped, canceled, remaining, Number(p.cost || 0), Number(p.price || 0), p.link || '']);
     }
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws['!cols'] = [{ wch: 34 }, { wch: 16 }, { wch: 9 }, { wch: 9 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 40 }];
+    ws['!cols'] = [{ wch: 34 }, { wch: 16 }, { wch: 9 }, { wch: 9 }, { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 40 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '상품잔여');
     const verPart = currentVersion ? `_${currentVersion.id}회차${currentVersion.label ? '_' + currentVersion.label : ''}` : '';
@@ -294,25 +308,27 @@ export default function JasaSalesOnboarding() {
     if (!vers.length) return notify('error', '기록할 회차가 없습니다.');
     const perVersion = await Promise.all(vers.map(async (v) => ({ v, ord: await getJasaOrders(v.id) })));
 
-    // 1) 요약 시트 — 회차별 집계 + 합계
+    // 1) 요약 시트 — 회차별 집계 + 합계 (못보냄 반영 유효 금액 기준)
     const sumAoa = [['회차', '라벨', '시작일', '주문마감', '정산마감', '주문건수', '총매출', '입금완료액', '미입금액']];
     let gTotal = 0, gPaid = 0;
     for (const { v, ord } of perVersion) {
-      const total = ord.reduce((s, o) => s + Number(o.total || 0), 0);
-      const paid = ord.filter(o => o.paid).reduce((s, o) => s + Number(o.total || 0), 0);
+      const total = ord.reduce((s, o) => s + effectiveOrder(o).effTotal, 0);
+      const paid = ord.filter(o => o.paid).reduce((s, o) => s + effectiveOrder(o).effTotal, 0);
       gTotal += total; gPaid += paid;
       sumAoa.push([v.id, v.label || '', v.startDate || '', v.orderEndDate || '', v.settleEndDate || '', ord.length, total, paid, total - paid]);
     }
     sumAoa.push(['', '', '', '', '합계', perVersion.reduce((s, x) => s + x.ord.length, 0), gTotal, gPaid, gTotal - gPaid]);
 
     // 2) 통합상세 시트 — 전 회차 주문(옵션 1줄당 1행, 지원자 정보는 첫 행에만)
-    const detAoa = [['회차', '라벨', '자사구매일', '지원자명', '연락처', '주소', '상품명', '옵션명', '구매갯수', '상품소계', '박스수', '택배비', '총합계', '입금여부', '입금일']];
+    //    못보냄 반영: 못보낸갯수 열 + 상품소계·택배비·총합계는 유효(실제 보낼 것) 기준
+    const detAoa = [['회차', '라벨', '자사구매일', '지원자명', '연락처', '주소', '상품명', '옵션명', '구매갯수', '못보낸갯수', '상품소계', '박스수', '택배비', '총합계', '입금여부', '입금일']];
     for (const { v, ord } of perVersion) {
       for (const o of ord) {
-        const items = o.items || [];
+        const eff = effectiveOrder(o);
+        const items = eff.effItems;
         const bc = jasaBoxCount(o);
         if (items.length === 0) {
-          detAoa.push([v.id, v.label || '', o.orderDate || '', o.name || '', o.contact || '', o.address || '', '', '', '', Number(o.subtotal || 0), bc, Number(o.shippingFee || 0), Number(o.total || 0), o.paid ? '완료' : '미완료', o.paidDate || '']);
+          detAoa.push([v.id, v.label || '', o.orderDate || '', o.name || '', o.contact || '', o.address || '', '', '', '', '', eff.effSubtotal, bc, eff.effShipping, eff.effTotal, o.paid ? '완료' : '미완료', o.paidDate || '']);
           continue;
         }
         items.forEach((it, idx) => {
@@ -320,9 +336,9 @@ export default function JasaSalesOnboarding() {
             idx === 0 ? v.id : '', idx === 0 ? (v.label || '') : '',
             idx === 0 ? (o.orderDate || '') : '', idx === 0 ? (o.name || '') : '',
             idx === 0 ? (o.contact || '') : '', idx === 0 ? (o.address || '') : '',
-            it.productName || '', it.optionName || '', Number(it.qty || 0),
-            idx === 0 ? Number(o.subtotal || 0) : '', idx === 0 ? bc : '', idx === 0 ? Number(o.shippingFee || 0) : '',
-            idx === 0 ? Number(o.total || 0) : '', idx === 0 ? (o.paid ? '완료' : '미완료') : '', idx === 0 ? (o.paidDate || '') : '',
+            it.productName || '', it.optionName || '', it.orderedQty, it.canceledQty,
+            idx === 0 ? eff.effSubtotal : '', idx === 0 ? bc : '', idx === 0 ? eff.effShipping : '',
+            idx === 0 ? eff.effTotal : '', idx === 0 ? (o.paid ? '완료' : '미완료') : '', idx === 0 ? (o.paidDate || '') : '',
           ]);
         });
       }
@@ -333,7 +349,7 @@ export default function JasaSalesOnboarding() {
     ws1['!cols'] = [{ wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 9 }, { wch: 13 }, { wch: 13 }, { wch: 13 }];
     XLSX.utils.book_append_sheet(wb, ws1, '요약');
     const ws2 = XLSX.utils.aoa_to_sheet(detAoa);
-    ws2['!cols'] = [{ wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 36 }, { wch: 28 }, { wch: 14 }, { wch: 8 }, { wch: 11 }, { wch: 7 }, { wch: 9 }, { wch: 11 }, { wch: 8 }, { wch: 12 }];
+    ws2['!cols'] = [{ wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 36 }, { wch: 28 }, { wch: 14 }, { wch: 8 }, { wch: 9 }, { wch: 11 }, { wch: 7 }, { wch: 9 }, { wch: 11 }, { wch: 8 }, { wch: 12 }];
     XLSX.utils.book_append_sheet(wb, ws2, '통합상세');
     XLSX.writeFile(wb, `자사판매_연간기록_${today}.xlsx`);
   };
@@ -345,6 +361,7 @@ export default function JasaSalesOnboarding() {
     for (const o of orders) {
       const bc = jasaBoxCount(o);
       if (bc <= 0) continue; // 직접 픽업(0박스)은 송장 제외
+      if (!effectiveOrder(o).anyLeft) continue; // 전부 못보냄은 송장 제외
       aoa.push([o.name || '', o.contact || '', o.address || '', '', '에이피데이', '', bc]);
     }
     const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -354,15 +371,13 @@ export default function JasaSalesOnboarding() {
   };
 
   // 배송요청 양식 — 옵션 1줄당 1행 (지원자 정보는 첫 행에만, 상품명·옵션명 분리)
+  //   못보냄 반영: 실제 보낼 수량(effQty>0)만 출력, 전부 못보낸 주문은 제외
   const handleDownloadShipping = () => {
     const header = ['지원자명', '연락처', '주소', '상품명', '옵션명', '갯수'];
     const aoa = [header];
     for (const o of orders) {
-      const items = o.items || [];
-      if (items.length === 0) {
-        aoa.push([o.name || '', o.contact || '', o.address || '', '', '', '']);
-        continue;
-      }
+      const items = effectiveOrder(o).effItems.filter(it => it.effQty > 0);
+      if (items.length === 0) continue; // 전부 못보냄 → 배송요청 제외
       items.forEach((it, idx) => {
         aoa.push([
           idx === 0 ? (o.name || '') : '',
@@ -370,7 +385,7 @@ export default function JasaSalesOnboarding() {
           idx === 0 ? (o.address || '') : '',
           it.productName || '',
           it.optionName || '',
-          Number(it.qty || 0),
+          it.effQty,
         ]);
       });
     }
@@ -401,6 +416,33 @@ export default function JasaSalesOnboarding() {
     else notify('error', '처리에 실패했습니다. 다시 시도하세요.');
   };
 
+  // 못보냄(강제취소) 편집 열기 — 현재 canceled 값으로 초기화
+  const openCancelEdit = (o) => {
+    const d = {};
+    (o.items || []).forEach(it => { d[`${it.productName || ''}||${it.optionName || ''}`] = 0; });
+    (o.canceled || []).forEach(c => { d[`${c.productName || ''}||${c.optionName || ''}`] = Math.max(0, Number(c.qty || 0)); });
+    setCancelDraft(d);
+    setCancelEdit(o.id);
+  };
+
+  const setCancelQty = (key, qty) => setCancelDraft(d => ({ ...d, [key]: Math.max(0, qty) }));
+
+  // 못보냄 저장 — canceled 배열(갯수>0만) 기록, 원 주문 items는 보존
+  const handleSaveCancel = async (o) => {
+    const canceled = (o.items || []).map(it => {
+      const k = `${it.productName || ''}||${it.optionName || ''}`;
+      const qty = Math.min(Number(it.qty || 0), Math.max(0, Number(cancelDraft[k] || 0)));
+      return { productName: it.productName, optionName: it.optionName, qty };
+    }).filter(c => c.qty > 0);
+    const fresh = await getJasaOrders();
+    const next = fresh.map(x => x.id === o.id ? { ...x, canceled } : x);
+    const ok = await saveJasaOrders(next);
+    if (ok) {
+      setOrders(next); setCancelEdit(null);
+      notify('success', canceled.length ? '못보냄 처리를 저장했습니다.' : '못보냄 처리를 모두 해제했습니다.');
+    } else notify('error', '저장에 실패했습니다. 다시 시도하세요.');
+  };
+
   const shipUnit = jasaShippingUnit(cfg.shippingUnit);
 
   // 박스 수 변경 → 그 주문의 택배비·총합계 재계산·저장
@@ -429,7 +471,7 @@ export default function JasaSalesOnboarding() {
   };
 
   const paidCount = orders.filter(o => o.paid).length;
-  const totalAmount = orders.reduce((s, o) => s + Number(o.total || 0), 0);
+  const totalAmount = orders.reduce((s, o) => s + effectiveOrder(o).effTotal, 0);
 
   if (loading) return <div style={{ padding: 40, textAlign: 'center', color: '#5f6368' }}>불러오는 중...</div>;
 
@@ -632,36 +674,53 @@ export default function JasaSalesOnboarding() {
                   <th>구매일</th><th>지원자명</th><th>연락처</th><th>주소</th><th>구매상품</th><th>소계</th><th>택배비</th><th>총합계</th><th>입금</th><th>관리</th>
                 </tr></thead>
                 <tbody>
-                  {orders.map((o) => (
-                    <tr key={o.id}>
+                  {orders.map((o) => {
+                    const eff = effectiveOrder(o);
+                    const cancelMap = {};
+                    (o.canceled || []).forEach(c => { cancelMap[`${c.productName || ''}||${c.optionName || ''}`] = Math.max(0, Number(c.qty || 0)); });
+                    const bc = jasaBoxCount(o);
+                    return (
+                    <Fragment key={o.id}>
+                    <tr>
                       <td>{o.orderDate}</td>
                       <td>{o.name}</td>
                       <td>{o.contact}</td>
                       <td style={{ maxWidth: 220, whiteSpace: 'normal' }}>{o.address}</td>
                       <td style={{ maxWidth: 260, whiteSpace: 'normal' }}>
-                        {(o.items || []).map((it, k) => (
-                          <div key={k}>{it.productName}{it.optionName ? ` (${it.optionName})` : ''} × {it.qty}</div>
-                        ))}
-                      </td>
-                      <td>{won(o.subtotal)}</td>
-                      <td>
-                        {(() => {
-                          const bc = jasaBoxCount(o);
+                        {(o.items || []).map((it, k) => {
+                          const cq = cancelMap[`${it.productName || ''}||${it.optionName || ''}`] || 0;
                           return (
-                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                <button onClick={() => handleBoxChange(o, bc - 1)} disabled={bc <= 0}
-                                  style={{ width: 22, height: 22, borderRadius: 5, border: '1px solid #dadce0', background: '#fff', cursor: bc <= 0 ? 'default' : 'pointer', fontWeight: 900, lineHeight: 1, color: '#5f6368' }}>−</button>
-                                <span style={{ minWidth: 42, fontWeight: 700, fontSize: 12, color: bc === 0 ? '#1a73e8' : '#3c4043' }}>{bc === 0 ? '직접픽업' : `${bc}박스`}</span>
-                                <button onClick={() => handleBoxChange(o, bc + 1)}
-                                  style={{ width: 22, height: 22, borderRadius: 5, border: '1px solid #dadce0', background: '#fff', cursor: 'pointer', fontWeight: 900, lineHeight: 1, color: '#5f6368' }}>+</button>
-                              </div>
-                              <span style={{ fontSize: 12 }}>{won(o.shippingFee)}원</span>
+                            <div key={k}>
+                              {it.productName}{it.optionName ? ` (${it.optionName})` : ''} × {it.qty}
+                              {cq > 0 && <span style={{ color: '#d32f2f', fontWeight: 700, marginLeft: 4 }}>✕{cq}개 못보냄</span>}
                             </div>
                           );
-                        })()}
+                        })}
                       </td>
-                      <td style={{ fontWeight: 600 }}>{won(o.total)}</td>
+                      <td>
+                        {eff.hasCanceled
+                          ? <span><del style={{ color: '#9aa0a6' }}>{won(o.subtotal)}</del> <b style={{ color: '#d32f2f' }}>{won(eff.effSubtotal)}</b></span>
+                          : won(o.subtotal)}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <button onClick={() => handleBoxChange(o, bc - 1)} disabled={bc <= 0}
+                              style={{ width: 22, height: 22, borderRadius: 5, border: '1px solid #dadce0', background: '#fff', cursor: bc <= 0 ? 'default' : 'pointer', fontWeight: 900, lineHeight: 1, color: '#5f6368' }}>−</button>
+                            <span style={{ minWidth: 42, fontWeight: 700, fontSize: 12, color: bc === 0 ? '#1a73e8' : '#3c4043' }}>{bc === 0 ? '직접픽업' : `${bc}박스`}</span>
+                            <button onClick={() => handleBoxChange(o, bc + 1)}
+                              style={{ width: 22, height: 22, borderRadius: 5, border: '1px solid #dadce0', background: '#fff', cursor: 'pointer', fontWeight: 900, lineHeight: 1, color: '#5f6368' }}>+</button>
+                          </div>
+                          {eff.anyLeft
+                            ? <span style={{ fontSize: 12 }}>{won(o.shippingFee)}원</span>
+                            : <span style={{ fontSize: 12 }}><del style={{ color: '#9aa0a6' }}>{won(o.shippingFee)}</del> <b style={{ color: '#d32f2f' }}>0원</b></span>}
+                        </div>
+                      </td>
+                      <td style={{ fontWeight: 600 }}>
+                        {eff.hasCanceled
+                          ? <div style={{ lineHeight: 1.4 }}><del style={{ color: '#9aa0a6', fontWeight: 400 }}>{won(o.total)}</del><div style={{ color: '#d32f2f', fontWeight: 700 }}>{won(eff.effTotal)}</div></div>
+                          : won(o.total)}
+                      </td>
                       <td>
                         {o.paid ? (
                           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
@@ -674,11 +733,53 @@ export default function JasaSalesOnboarding() {
                         )}
                       </td>
                       <td>
-                        <button className="btn btn-sm btn-outline" style={{ color: '#d32f2f', borderColor: '#f3c0c0' }}
-                          onClick={() => handleDeleteOrder(o)}>삭제</button>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+                          <button className="btn btn-sm btn-outline" style={eff.hasCanceled ? { color: '#d32f2f', borderColor: '#f3c0c0', fontWeight: 700 } : undefined}
+                            onClick={() => cancelEdit === o.id ? setCancelEdit(null) : openCancelEdit(o)}>
+                            {eff.hasCanceled ? `못보냄 ${eff.canceledQty}개` : '못보냄'}
+                          </button>
+                          <button className="btn btn-sm btn-outline" style={{ color: '#d32f2f', borderColor: '#f3c0c0' }}
+                            onClick={() => handleDeleteOrder(o)}>삭제</button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                    {cancelEdit === o.id && (
+                      <tr>
+                        <td colSpan={10} style={{ background: '#fafafa', padding: '14px 16px' }}>
+                          <div style={{ maxWidth: 560, margin: '0 auto' }}>
+                            <div style={{ fontWeight: 700, marginBottom: 10, color: '#3c4043', textAlign: 'center' }}>
+                              못 보내는 상품·갯수 지정 — {o.name}
+                            </div>
+                            {(o.items || []).map((it, k) => {
+                              const key = `${it.productName || ''}||${it.optionName || ''}`;
+                              const q = cancelDraft[key] || 0;
+                              const max = Number(it.qty || 0);
+                              return (
+                                <div key={k} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '7px 0', borderBottom: '1px solid #eef0f4' }}>
+                                  <span style={{ textAlign: 'left', flex: 1 }}>
+                                    {it.productName}{it.optionName ? ` (${it.optionName})` : ''} <span style={{ color: '#9aa0a6' }}>· 주문 {max}개</span>
+                                  </span>
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                    <button onClick={() => setCancelQty(key, q - 1)} disabled={q <= 0}
+                                      style={{ width: 24, height: 24, borderRadius: 5, border: '1px solid #dadce0', background: '#fff', cursor: q <= 0 ? 'default' : 'pointer', fontWeight: 900, lineHeight: 1, color: '#5f6368' }}>−</button>
+                                    <span style={{ minWidth: 70, textAlign: 'center', fontWeight: 700, fontSize: 12, color: q > 0 ? '#d32f2f' : '#9aa0a6' }}>{q > 0 ? `${q}개 못보냄` : '0'}</span>
+                                    <button onClick={() => setCancelQty(key, Math.min(max, q + 1))} disabled={q >= max}
+                                      style={{ width: 24, height: 24, borderRadius: 5, border: '1px solid #dadce0', background: '#fff', cursor: q >= max ? 'default' : 'pointer', fontWeight: 900, lineHeight: 1, color: '#5f6368' }}>+</button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 14 }}>
+                              <button className="btn btn-sm btn-outline" onClick={() => setCancelEdit(null)}>닫기</button>
+                              <button className="btn btn-sm btn-primary" onClick={() => handleSaveCancel(o)}>저장</button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

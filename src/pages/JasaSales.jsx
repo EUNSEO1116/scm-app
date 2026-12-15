@@ -5,6 +5,7 @@ import {
   getJasaProducts, getJasaOrders, saveJasaOrders,
   computeRemaining, productKey, getAllJasaImages,
   jasaBoxCount, jasaShipping, jasaShippingUnit, recalcOrder,
+  effectiveOrder,
 } from '../utils/jasaSales';
 
 const won = (n) => Number(n || 0).toLocaleString('ko-KR');
@@ -581,33 +582,49 @@ function PaymentRequest({ orders, setOrders }) {
       {msg && <div className="jasa-alert err">{msg}</div>}
       {found && found.length === 0 && <div style={{ textAlign: 'center', color: '#b0b0c3', padding: 20 }}>해당 이름·연락처의 주문을 찾을 수 없습니다.</div>}
 
-      {found && found.length > 0 && found.map(o => (
+      {found && found.length > 0 && found.map(o => {
+        const eff = effectiveOrder(o);
+        return (
         <div key={o.id} className="jasa-panel" style={{ maxWidth: 900, marginBottom: 16 }}>
           <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 12, fontWeight: 600, letterSpacing: '0.3px', textTransform: 'uppercase' }}>주문일 {o.orderDate}</div>
+          {eff.hasCanceled && (
+            <div className="jasa-alert" style={{ background: '#fff7ed', color: '#b45309', border: '1px solid #fed7aa', textAlign: 'center' }}>
+              ⚠ 재고 사정으로 <b>일부 상품은 보내드리지 못해요.</b> 아래 금액은 <b>보내드릴 상품 기준</b>으로 다시 계산된 금액입니다.
+            </div>
+          )}
           <div className="jasa-table">
             <div className="jasa-trow jasa-table-head">
               <span className="jt-name">상품명</span><span className="jt-opt">옵션</span><span className="jt-qty">수량</span><span className="jt-price">금액</span>
             </div>
-            {(o.items || []).map((it, k) => (
-              <div key={k} className="jasa-trow">
-                <span className="jt-name">{it.productName}</span>
-                <span className="jt-opt">{it.optionName || '-'}</span>
-                <span className="jt-qty">{it.qty}</span>
-                <span className="jt-price">{won(Number(it.price) * it.qty)}원</span>
-              </div>
-            ))}
+            {eff.effItems.map((it, k) => {
+              const gone = it.effQty === 0;
+              return (
+                <div key={k} className="jasa-trow" style={gone ? { opacity: 0.55 } : undefined}>
+                  <span className="jt-name" style={gone ? { textDecoration: 'line-through' } : undefined}>{it.productName}</span>
+                  <span className="jt-opt">{it.optionName || '-'}</span>
+                  <span className="jt-qty">
+                    {it.effQty}
+                    {it.canceledQty > 0 && <small style={{ color: '#dc2626', display: 'block', fontWeight: 700 }}>못보냄 {it.canceledQty}</small>}
+                  </span>
+                  <span className="jt-price">{won(Number(it.price) * it.effQty)}원</span>
+                </div>
+              );
+            })}
             <div className="jasa-table-total">
               <span>합계</span>
-              <span>{won(o.total)}원 <small>({boxNote(o)})</small></span>
+              <span>{won(eff.effTotal)}원 {eff.anyLeft && <small>({boxNote(o)})</small>}</span>
             </div>
           </div>
           <div style={{ marginTop: 18, textAlign: 'center' }}>
             {o.paid
               ? <span style={{ color: '#15803d', fontWeight: 800, fontSize: 15, background: '#dcfce7', padding: '8px 20px', borderRadius: 8, display: 'inline-block' }}>✓ 입금완료 ({o.paidDate})</span>
-              : <button className="jasa-cta" onClick={() => markPaid(o.id)} disabled={busy}>입금완료</button>}
+              : eff.anyLeft
+                ? <button className="jasa-cta" onClick={() => markPaid(o.id)} disabled={busy}>입금완료</button>
+                : <span style={{ color: '#b45309', fontWeight: 700, fontSize: 14, background: '#fff7ed', padding: '8px 20px', borderRadius: 8, display: 'inline-block' }}>보내드릴 수 있는 상품이 없어 입금이 필요하지 않습니다</span>}
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

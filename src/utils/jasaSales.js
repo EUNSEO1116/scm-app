@@ -354,6 +354,34 @@ export function recalcOrder(o, boxCount, unit) {
 // 상품 식별 키 (바코드 없음 → 상품명+옵션명)
 export const productKey = (p) => `${p.productName || ''}||${p.optionName || ''}`;
 
+// ===== 못보냄(강제취소) 반영 유효값 =====
+// 관리자가 정산 탭에서 "못 보내는 상품·갯수"를 지정하면 order.canceled에 저장된다.
+//   order.canceled = [{ productName, optionName, qty }]  (원 주문 items는 그대로 보존)
+// 이 헬퍼가 유효(effective) 수량·금액을 파생 계산 → 정산·입금·엑셀·송장이 모두 동일 기준 사용.
+//   - 택배비: 일부라도 보낼 게 남으면 그대로 유지, 전부 못보내면 0원(직접픽업과 동일)
+export function effectiveOrder(o) {
+  const cancelMap = {};
+  for (const c of (o && o.canceled) || []) {
+    const k = `${c.productName || ''}||${c.optionName || ''}`;
+    cancelMap[k] = (cancelMap[k] || 0) + Math.max(0, Number(c.qty || 0));
+  }
+  let anyLeft = false;
+  const effItems = ((o && o.items) || []).map((it) => {
+    const k = `${it.productName || ''}||${it.optionName || ''}`;
+    const orderedQty = Number(it.qty || 0);
+    const canceledQty = Math.min(orderedQty, cancelMap[k] || 0);
+    const effQty = Math.max(0, orderedQty - canceledQty);
+    if (effQty > 0) anyLeft = true;
+    return { ...it, orderedQty, canceledQty, effQty };
+  });
+  const canceledQty = effItems.reduce((s, it) => s + it.canceledQty, 0);
+  const effSubtotal = effItems.reduce((s, it) => s + Number(it.price || 0) * it.effQty, 0);
+  const origShipping = Number((o && o.shippingFee) || 0);
+  const effShipping = anyLeft ? origShipping : 0; // 전부 못보냄 → 택배비 0
+  const effTotal = anyLeft ? effSubtotal + effShipping : 0;
+  return { effItems, canceledQty, hasCanceled: canceledQty > 0, anyLeft, effSubtotal, effShipping, effTotal };
+}
+
 // 상품별 잔여재고 = 보유재고 - (해당 상품+옵션 주문 수량 합계)
 export function computeRemaining(products, orders) {
   const sold = {};
