@@ -529,6 +529,36 @@ function OrderEditCard({ order, products, allOrders, setOrders }) {
   );
 }
 
+// ===== 입금 계좌 안내 =====
+function AccountNotice() {
+  const [copied, setCopied] = useState(false);
+  const accountNo = '3333-32-3575239';
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(accountNo);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* 클립보드 미지원 시 무시 */ }
+  };
+  return (
+    <div style={{ marginTop: 16, background: '#f8fafc', border: '1px solid #e5e7eb', borderRadius: 12, padding: 14, textAlign: 'center' }}>
+      <div style={{ fontWeight: 800, fontSize: 13, color: '#374151', marginBottom: 10 }}>■ 입금 계좌</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
+        <div style={{ fontSize: 13 }}><span style={{ color: '#6b7280' }}>은행 </span><span style={{ color: '#111827', fontWeight: 700 }}>카카오뱅크</span></div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+          <span style={{ color: '#6b7280', fontSize: 13 }}>계좌번호 </span>
+          <span style={{ color: '#111827', fontWeight: 800, fontSize: 15, letterSpacing: '0.3px' }}>{accountNo}</span>
+          <button onClick={copy}
+            style={{ border: '1px solid #d1d5db', background: copied ? '#dcfce7' : '#fff', color: copied ? '#15803d' : '#374151', borderRadius: 7, padding: '3px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+            {copied ? '✓ 복사됨' : '복사'}
+          </button>
+        </div>
+        <div style={{ fontSize: 13 }}><span style={{ color: '#6b7280' }}>예금주 </span><span style={{ color: '#111827', fontWeight: 700 }}>박은서</span></div>
+      </div>
+    </div>
+  );
+}
+
 // ===== 입금요청 (판매기간 종료 후) =====
 function PaymentRequest({ orders, setOrders }) {
   const [lookup, setLookup] = useState({ name: '', contact: '' });
@@ -615,6 +645,7 @@ function PaymentRequest({ orders, setOrders }) {
               <span>{won(eff.effTotal)}원 {eff.anyLeft && <small>({boxNote(o)})</small>}</span>
             </div>
           </div>
+          {!o.paid && eff.anyLeft && <AccountNotice />}
           <div style={{ marginTop: 18, textAlign: 'center' }}>
             {o.paid
               ? <span style={{ color: '#15803d', fontWeight: 800, fontSize: 15, background: '#dcfce7', padding: '8px 20px', borderRadius: 8, display: 'inline-block' }}>✓ 입금완료 ({o.paidDate})</span>
