@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import XLSX_STYLE from 'xlsx-js-style';
-import { dbStoreGet } from '../utils/dbApi';
+import { dbStoreGet, dbStoreSet } from '../utils/dbApi';
 
 const SHEET_ID = '1NXhW_gG0b-gXuVqrhbY9ErWi8uO_7pXIy-NTo4FbE1I';
 const TSV_CALC = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?format=tsv&gid=1349677364`;
@@ -8,26 +8,26 @@ const CSV_BARCODE = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?
 const CSV_ORDER_FORM = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('발주서 양식')}`;
 const CSV_SPECIAL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('특별 관리 상품')}`;
 
-// 브랜드 → 코드 매핑
-const BRAND_CODE = {
-  '일상포인트': 'AE-I',
-  '하루모음': 'AE-HM',
-  '리빙스타일': 'AE-L',
-  '어리플': 'AE-S',
-  '룸앤업': 'AE-R',
-  '펄빈': 'AE-P',
-  '생활기준': 'AE-SH',
-  '토글리': 'AE-T',
-  '에브리잇템': 'AE-E',
-  '프루드': 'AE-E',
-  '타플벨': 'AE-E',
-  '로즈바운드': 'AE-B',
-  '원데이홈': 'AE-O',
-};
+// 브랜드 → 코드 매핑 기본값 (DB store 'order_brand_code'가 비어있을 때 시드)
+const DEFAULT_BRAND_CODES = [
+  { brand: '일상포인트', code: 'AE-I' },
+  { brand: '하루모음', code: 'AE-HM' },
+  { brand: '리빙스타일', code: 'AE-L' },
+  { brand: '어리플', code: 'AE-S' },
+  { brand: '룸앤업', code: 'AE-R' },
+  { brand: '펄빈', code: 'AE-P' },
+  { brand: '생활기준', code: 'AE-SH' },
+  { brand: '토글리', code: 'AE-T' },
+  { brand: '에브리잇템', code: 'AE-E' },
+  { brand: '프루드', code: 'AE-E' },
+  { brand: '타플벨', code: 'AE-E' },
+  { brand: '로즈바운드', code: 'AE-B' },
+  { brand: '원데이홈', code: 'AE-O' },
+];
 
 // 경기광주/안성 센터면 AE-I, AE-HM만 코드 뒤에 2 붙임
-function getBrandCode(brand, center) {
-  const base = BRAND_CODE[brand] || 'AE-X';
+function getBrandCode(brand, center, codeMap) {
+  const base = codeMap[brand] || 'AE-X';
   if (center && (center.includes('경기광주') || center.includes('안성'))) {
     if (base === 'AE-I' || base === 'AE-HM') return base + '2';
   }
@@ -98,6 +98,10 @@ export default function OrderRequest() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [brandMappings, setBrandMappings] = useState([]);
+  const [showSettings, setShowSettings] = useState(false);
+  const [newBrand, setNewBrand] = useState('');
+  const [newCode, setNewCode] = useState('');
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -153,14 +157,6 @@ export default function OrderRequest() {
         }
       }
 
-      // 인증관리: 설정(enabled) 상태인 쿠팡바코드는 AE-N 마킹
-      const certItems = await dbStoreGet('certification_items');
-      const certAeN = new Set(
-        (Array.isArray(certItems) ? certItems : [])
-          .filter(it => it && it.enabled && it.barcode)
-          .map(it => String(it.barcode).trim())
-      );
-
       // 카톤 규격 아카이브: SKU → 박스입수량(확정값만, 미확정값은 매칭 제외)
       const cartonArchive = await dbStoreGet('carton_spec_archive');
       const cartonQty = {};
@@ -192,8 +188,6 @@ export default function OrderRequest() {
           const center = bcInfo.center || '';
           const totalWeeks = safeNum(c[22]); // W열(col22) = 총재고 예상 판매 주
           const note = formNoteMap[sku] || bcInfo.note || '';
-          const brandCode = certAeN.has(sku) ? 'AE-N' : getBrandCode(brand, center);
-          const orderNo = brandCode + '-' + getDateCode();
 
           const sp = specialMap[sku] || {};
           rows.push({
@@ -202,8 +196,6 @@ export default function OrderRequest() {
             qty,
             brand,
             center,
-            brandCode,
-            orderNo,
             totalWeeks,
             note,
             status: bcInfo.status || '',
@@ -225,16 +217,71 @@ export default function OrderRequest() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
+  // 브랜드→코드 매핑 로드 (비어있으면 기본값으로 시드)
+  useEffect(() => {
+    dbStoreGet('order_brand_code').then(d => {
+      if (Array.isArray(d) && d.length > 0) {
+        setBrandMappings(d);
+      } else {
+        setBrandMappings(DEFAULT_BRAND_CODES);
+        dbStoreSet('order_brand_code', DEFAULT_BRAND_CODES, { logDesc: '발주 브랜드 코드 기본값 시드' }).catch(() => {});
+      }
+    }).catch(() => setBrandMappings(DEFAULT_BRAND_CODES));
+  }, []);
+
+  const saveBrandMappings = async (updated) => {
+    setBrandMappings(updated);
+    await dbStoreSet('order_brand_code', updated, { logDesc: '발주 브랜드 코드 수정' });
+  };
+
+  const handleEditCode = (brand, value) => {
+    saveBrandMappings(brandMappings.map(b => b.brand === brand ? { ...b, code: value } : b));
+  };
+
+  const handleDeleteMapping = (brand) => {
+    saveBrandMappings(brandMappings.filter(b => b.brand !== brand));
+  };
+
+  const handleAddMapping = () => {
+    const brand = newBrand.trim();
+    const code = newCode.trim();
+    if (!brand || !code) return;
+    if (brandMappings.some(b => b.brand === brand)) {
+      alert(`브랜드 "${brand}"는 이미 등록되어 있습니다.`);
+      return;
+    }
+    saveBrandMappings([...brandMappings, { brand, code }]);
+    setNewBrand('');
+    setNewCode('');
+  };
+
+  // 브랜드명 → 코드 조회 맵
+  const codeMap = useMemo(() => {
+    const m = {};
+    for (const b of brandMappings) m[b.brand] = b.code;
+    return m;
+  }, [brandMappings]);
+
+  // 발주번호 계산 (매핑 변경 시 시트 재요청 없이 즉시 반영)
+  const computedData = useMemo(() => {
+    if (!data) return null;
+    const dateCode = getDateCode();
+    return data.map(r => {
+      const brandCode = getBrandCode(r.brand, r.center, codeMap);
+      return { ...r, brandCode, orderNo: brandCode + '-' + dateCode };
+    });
+  }, [data, codeMap]);
+
   // 발주번호별 그룹
   const grouped = useMemo(() => {
-    if (!data) return [];
+    if (!computedData) return [];
     const map = {};
-    for (const row of data) {
+    for (const row of computedData) {
       if (!map[row.orderNo]) map[row.orderNo] = [];
       map[row.orderNo].push(row);
     }
     return Object.entries(map).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [data]);
+  }, [computedData]);
 
   const [copiedGroup, setCopiedGroup] = useState(null);
   const [copiedAll, setCopiedAll] = useState(false);
@@ -448,6 +495,7 @@ export default function OrderRequest() {
               </span>
             </div>
             <div style={{ flex: 1 }} />
+            <button className="btn btn-outline btn-sm" onClick={() => setShowSettings(s => !s)}>⚙️ 브랜드 코드</button>
             <button className="btn btn-primary btn-sm" onClick={copyAll}>
               {copiedAll ? '✅ 전체 복사됨' : '📋 전체 복사'}
             </button>
@@ -456,6 +504,67 @@ export default function OrderRequest() {
           </div>
         </div>
       </div>
+
+      {/* 브랜드 → 코드 매핑 설정 패널 */}
+      {showSettings && (
+        <div className="card" style={{ marginBottom: 16, padding: 20 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <h3 style={{ margin: 0, fontSize: 15 }}>브랜드 → 코드 매핑</h3>
+            <span style={{ fontSize: 12, color: '#666' }}>
+              발주번호 앞부분(<b>코드</b>-날짜)을 결정합니다 · 목록에 없는 브랜드는 AE-X
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+            {brandMappings.map(b => (
+              <div key={b.brand} style={{
+                display: 'flex', alignItems: 'center', gap: 6,
+                background: '#f0f4f8', borderRadius: 6, padding: '4px 10px', fontSize: 13,
+              }}>
+                <span style={{ fontWeight: 500, color: '#333' }}>{b.brand}</span>
+                <span style={{ color: '#666' }}>&rarr;</span>
+                <input
+                  value={b.code}
+                  onChange={(e) => handleEditCode(b.brand, e.target.value)}
+                  style={{
+                    border: '1px solid transparent', background: '#fff', fontSize: 13,
+                    width: Math.max(64, b.code.length * 10 + 20), fontWeight: 600,
+                    color: '#1976d2', outline: 'none', padding: '2px 6px',
+                    borderRadius: 4, textAlign: 'center',
+                  }}
+                  onFocus={(e) => e.target.style.borderColor = '#1976d2'}
+                  onBlur={(e) => e.target.style.borderColor = 'transparent'}
+                />
+                <button
+                  onClick={() => handleDeleteMapping(b.brand)}
+                  style={{ background: 'none', border: 'none', color: '#999', cursor: 'pointer', fontSize: 14, padding: '0 2px' }}
+                  title="삭제"
+                >&times;</button>
+              </div>
+            ))}
+          </div>
+
+          {/* 새 브랜드 추가 */}
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input
+              value={newBrand}
+              onChange={(e) => setNewBrand(e.target.value)}
+              placeholder="브랜드명 (예: 새브랜드)"
+              style={{ width: 160, padding: '6px 10px', border: '1px solid var(--border, #ddd)', borderRadius: 6, fontSize: 13 }}
+              onKeyDown={(e) => e.key === 'Enter' && handleAddMapping()}
+            />
+            <span style={{ color: '#666' }}>&rarr;</span>
+            <input
+              value={newCode}
+              onChange={(e) => setNewCode(e.target.value)}
+              placeholder="코드 (예: AE-F)"
+              style={{ width: 120, padding: '6px 10px', border: '1px solid var(--border, #ddd)', borderRadius: 6, fontSize: 13, textAlign: 'center' }}
+              onKeyDown={(e) => e.key === 'Enter' && handleAddMapping()}
+            />
+            <button className="btn btn-primary btn-sm" onClick={handleAddMapping}>추가</button>
+          </div>
+        </div>
+      )}
 
       {/* 발주번호별 카드 — 엑셀 양식 구조 */}
       {grouped.map(([orderNo, rows]) => (
