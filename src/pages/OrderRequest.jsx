@@ -25,6 +25,22 @@ const DEFAULT_BRAND_CODES = [
   { brand: '원데이홈', code: 'AE-O' },
 ];
 
+// 상태(쿠팡바코드 시트) 키워드 → 코드 오버라이드 기본값 (DB store 'order_status_code')
+const DEFAULT_STATUS_CODES = [
+  { keyword: '3PL', code: 'AE-G' },
+];
+
+// 상태 텍스트에 키워드가 포함되면 해당 코드를 반환 (브랜드보다 우선). 없으면 null
+function getStatusCode(status, statusMappings) {
+  if (!status) return null;
+  const s = status.toLowerCase();
+  for (const m of statusMappings) {
+    const kw = (m.keyword || '').toLowerCase().trim();
+    if (kw && s.includes(kw)) return m.code;
+  }
+  return null;
+}
+
 // 경기광주/안성 센터면 AE-I, AE-HM만 코드 뒤에 2 붙임
 function getBrandCode(brand, center, codeMap) {
   const base = codeMap[brand] || 'AE-X';
@@ -99,9 +115,12 @@ export default function OrderRequest() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [brandMappings, setBrandMappings] = useState([]);
+  const [statusMappings, setStatusMappings] = useState([]);
   const [showSettings, setShowSettings] = useState(false);
   const [newBrand, setNewBrand] = useState('');
   const [newCode, setNewCode] = useState('');
+  const [newKeyword, setNewKeyword] = useState('');
+  const [newStatusCode, setNewStatusCode] = useState('');
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -229,9 +248,47 @@ export default function OrderRequest() {
     }).catch(() => setBrandMappings(DEFAULT_BRAND_CODES));
   }, []);
 
+  // 상태→코드 오버라이드 로드 (비어있으면 기본값으로 시드)
+  useEffect(() => {
+    dbStoreGet('order_status_code').then(d => {
+      if (Array.isArray(d) && d.length > 0) {
+        setStatusMappings(d);
+      } else {
+        setStatusMappings(DEFAULT_STATUS_CODES);
+        dbStoreSet('order_status_code', DEFAULT_STATUS_CODES, { logDesc: '발주 상태 코드 기본값 시드' }).catch(() => {});
+      }
+    }).catch(() => setStatusMappings(DEFAULT_STATUS_CODES));
+  }, []);
+
   const saveBrandMappings = async (updated) => {
     setBrandMappings(updated);
     await dbStoreSet('order_brand_code', updated, { logDesc: '발주 브랜드 코드 수정' });
+  };
+
+  const saveStatusMappings = async (updated) => {
+    setStatusMappings(updated);
+    await dbStoreSet('order_status_code', updated, { logDesc: '발주 상태 코드 수정' });
+  };
+
+  const handleEditStatusCode = (keyword, value) => {
+    saveStatusMappings(statusMappings.map(s => s.keyword === keyword ? { ...s, code: value } : s));
+  };
+
+  const handleDeleteStatus = (keyword) => {
+    saveStatusMappings(statusMappings.filter(s => s.keyword !== keyword));
+  };
+
+  const handleAddStatus = () => {
+    const keyword = newKeyword.trim();
+    const code = newStatusCode.trim();
+    if (!keyword || !code) return;
+    if (statusMappings.some(s => s.keyword.toLowerCase() === keyword.toLowerCase())) {
+      alert(`상태 키워드 "${keyword}"는 이미 등록되어 있습니다.`);
+      return;
+    }
+    saveStatusMappings([...statusMappings, { keyword, code }]);
+    setNewKeyword('');
+    setNewStatusCode('');
   };
 
   const handleEditCode = (brand, value) => {
@@ -263,14 +320,15 @@ export default function OrderRequest() {
   }, [brandMappings]);
 
   // 발주번호 계산 (매핑 변경 시 시트 재요청 없이 즉시 반영)
+  // 우선순위: 상태 키워드 오버라이드(브랜드 무시) → 브랜드 매핑(+센터 2 규칙)
   const computedData = useMemo(() => {
     if (!data) return null;
     const dateCode = getDateCode();
     return data.map(r => {
-      const brandCode = getBrandCode(r.brand, r.center, codeMap);
+      const brandCode = getStatusCode(r.status, statusMappings) || getBrandCode(r.brand, r.center, codeMap);
       return { ...r, brandCode, orderNo: brandCode + '-' + dateCode };
     });
-  }, [data, codeMap]);
+  }, [data, codeMap, statusMappings]);
 
   // 발주번호별 그룹
   const grouped = useMemo(() => {
@@ -562,6 +620,65 @@ export default function OrderRequest() {
               onKeyDown={(e) => e.key === 'Enter' && handleAddMapping()}
             />
             <button className="btn btn-primary btn-sm" onClick={handleAddMapping}>추가</button>
+          </div>
+
+          {/* 상태 → 코드 오버라이드 */}
+          <div style={{ borderTop: '1px solid #eee', marginTop: 20, paddingTop: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 15 }}>상태 → 코드 (우선 적용)</h3>
+              <span style={{ fontSize: 12, color: '#666' }}>
+                상태 열에 키워드가 포함되면 <b>브랜드와 무관하게</b> 이 코드로 발주번호가 나갑니다
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+              {statusMappings.map(s => (
+                <div key={s.keyword} style={{
+                  display: 'flex', alignItems: 'center', gap: 6,
+                  background: '#fff4e5', borderRadius: 6, padding: '4px 10px', fontSize: 13,
+                }}>
+                  <span style={{ fontWeight: 500, color: '#333' }}>{s.keyword}</span>
+                  <span style={{ color: '#666' }}>&rarr;</span>
+                  <input
+                    value={s.code}
+                    onChange={(e) => handleEditStatusCode(s.keyword, e.target.value)}
+                    style={{
+                      border: '1px solid transparent', background: '#fff', fontSize: 13,
+                      width: Math.max(64, s.code.length * 10 + 20), fontWeight: 600,
+                      color: '#e65100', outline: 'none', padding: '2px 6px',
+                      borderRadius: 4, textAlign: 'center',
+                    }}
+                    onFocus={(e) => e.target.style.borderColor = '#e65100'}
+                    onBlur={(e) => e.target.style.borderColor = 'transparent'}
+                  />
+                  <button
+                    onClick={() => handleDeleteStatus(s.keyword)}
+                    style={{ background: 'none', border: 'none', color: '#999', cursor: 'pointer', fontSize: 14, padding: '0 2px' }}
+                    title="삭제"
+                  >&times;</button>
+                </div>
+              ))}
+            </div>
+
+            {/* 새 상태 키워드 추가 */}
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                value={newKeyword}
+                onChange={(e) => setNewKeyword(e.target.value)}
+                placeholder="상태 키워드 (예: 3PL)"
+                style={{ width: 160, padding: '6px 10px', border: '1px solid var(--border, #ddd)', borderRadius: 6, fontSize: 13 }}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddStatus()}
+              />
+              <span style={{ color: '#666' }}>&rarr;</span>
+              <input
+                value={newStatusCode}
+                onChange={(e) => setNewStatusCode(e.target.value)}
+                placeholder="코드 (예: AE-G)"
+                style={{ width: 120, padding: '6px 10px', border: '1px solid var(--border, #ddd)', borderRadius: 6, fontSize: 13, textAlign: 'center' }}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddStatus()}
+              />
+              <button className="btn btn-primary btn-sm" onClick={handleAddStatus}>추가</button>
+            </div>
           </div>
         </div>
       )}
